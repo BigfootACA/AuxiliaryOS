@@ -231,7 +231,8 @@ static int pty_ioctl(
 			return pty_open_peer(p,value,result);
 		case TIOCSIG:
 			if(!master)RET(ENOTTY);
-			if(value==0||value>64)RET(EINVAL);
+			/* What the line discipline raises, as Linux pty_signal(): the sender's permission is not asked. */
+			if(value!=SIGINT&&value!=SIGQUIT&&value!=SIGTSTP)RET(EINVAL);
 			spinlock_lock(&p->lock);
 			pid=p->foreground;
 			spinlock_unlock(&p->lock);

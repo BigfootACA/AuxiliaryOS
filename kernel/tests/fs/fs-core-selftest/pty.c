@@ -252,7 +252,16 @@ int pty_selftest(void)
 	check(pty_open_pair(&master, &slave, true) == 0 && master && slave);
 	if (master && slave) {
 		static const uint8_t raw[] = { 0, 10, 3, 13, 255 };
+		intn_t ignored = 0;
 		p = master->private;
+
+		/* A master signals its foreground job only as the keyboard can. */
+		check(file_ioctl(master, TIOCSIG, SIGKILL, NULL, &ignored) == EINVAL &&
+		      file_ioctl(master, TIOCSIG, SIGSTOP, NULL, &ignored) == EINVAL &&
+		      file_ioctl(master, TIOCSIG, SIGTERM, NULL, &ignored) == EINVAL);
+		check(file_ioctl(master, TIOCSIG, SIGINT, NULL, &ignored) == 0 &&
+		      file_ioctl(master, TIOCSIG, SIGQUIT, NULL, &ignored) == 0 &&
+		      file_ioctl(master, TIOCSIG, SIGTSTP, NULL, &ignored) == 0);
 
 		check(file_write(master, raw, sizeof(raw), &done) == 0 &&
 		      done == sizeof(raw));
