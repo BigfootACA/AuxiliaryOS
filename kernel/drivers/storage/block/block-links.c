@@ -22,6 +22,7 @@
 #include<kernel/core/sections.h>
 #include<kernel/fs/filesystem.h>
 #include<kernel/fs/sysfs.h>
+#include<kernel/mm/memory.h>
 #include<kernel/storage/block-registry.h>
 #include<kernel/task/sync.h>
 #include<kernel/task/workqueue.h>
@@ -210,20 +211,18 @@ static int block_link_snapshot(blk_disk_record**records,size_t*count){
 	for(unsigned attempt=0;attempt<8U;attempt++){
 		r=blk_registry_snapshot(buffer,capacity,&written,&total);
 		if(r){
-			free(buffer);
+			kvfree(buffer);
 			return r;
 		}
 		if(written==total){
 			*records=buffer,*count=written;
 			return 0;
 		}
-		if(total<=capacity)break;
-		blk_disk_record*grown=realloc(buffer,total*sizeof(*grown));
-		if(!grown){
-			free(buffer);
-			return ENOMEM;
-		}
-		buffer=grown,capacity=total;
+		// the last attempt keeps what it read
+		if(total<=capacity||attempt==7U)break;
+		kvfree(buffer);
+		if(!(buffer=kvmalloc(total*sizeof(*buffer))))return ENOMEM;
+		capacity=total;
 	}
 	*records=buffer,*count=written;
 	return 0;
@@ -891,7 +890,7 @@ void block_links_foreach_alias(uint64_t id,block_alias_fn fn,void*priv){
 	spinlock_lock(&block_alias_lock);
 	bool last=!--snapshot->refs;
 	spinlock_unlock(&block_alias_lock);
-	if(last)free(snapshot);
+	if(last)kvfree(snapshot);
 }
 
 /* Publish completed links without making readers join filesystem probes. */
@@ -900,7 +899,7 @@ static int block_alias_publish(void){
 	size_t count=0,index=0;
 	for(list*at=list_first(block_link_managed_list);at;at=list_next(at))count++;
 	if(count>(SIZE_MAX-sizeof(*snapshot))/sizeof(block_alias))return EOVERFLOW;
-	if(!(snapshot=malloc(sizeof(*snapshot)+count*sizeof(block_alias))))return ENOMEM;
+	if(!(snapshot=kvmalloc(sizeof(*snapshot)+count*sizeof(block_alias))))return ENOMEM;
 	snapshot->count=count,snapshot->refs=1;
 	for(list*at=list_first(block_link_managed_list);at;at=list_next(at)){
 		container_val(managed,at,block_link_managed,node);
@@ -912,7 +911,7 @@ static int block_alias_publish(void){
 	block_aliases=snapshot;
 	bool last=old&&!--old->refs;
 	spinlock_unlock(&block_alias_lock);
-	if(last)free(old);
+	if(last)kvfree(old);
 	return 0;
 }
 
@@ -1040,7 +1039,7 @@ static int block_link_reconcile(void){
 	r=first?:retry?EAGAIN:0;
 out:
 	block_link_desired_free(desired);
-	free(records);
+	kvfree(records);
 	return r;
 }
 

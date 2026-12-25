@@ -11,6 +11,7 @@
 #include<kernel/core/spinlock.h>
 #include<kernel/ipc/kobject-bus.h>
 #include<kernel/ipc/uevent.h>
+#include<kernel/mm/memory.h>
 #include<kernel/ns/capable.h>
 #include<kernel/storage/block-registry.h>
 #include<kernel/task/workqueue.h>
@@ -230,11 +231,11 @@ int block_object_info(ipcbus_writer*w,const char*name){
 	if(r)return r;
 	if(!record.media_present)return ENODEV;
 	r=blk_registry_snapshot(NULL,0,&written,&total);
-	if(!r&&total)r=blk_registry_snapshot(records=malloc(total*sizeof(*records)),
+	if(!r&&total)r=blk_registry_snapshot(records=kvmalloc(total*sizeof(*records)),
 		total,&written,&total);
-	if(r){free(records);return r;}
+	if(r){kvfree(records);return r;}
 	block_write_info(w,&record,records,written);
-	free(records);
+	kvfree(records);
 	return w->error;
 }
 
@@ -299,10 +300,10 @@ static int block_object_read(ipcbus_writer*w,void*data,unsigned int id){
 	if(id==BLK_PROP_INFO){
 		r=blk_registry_snapshot(NULL,0,&written,&total);
 		if(!r&&total){
-			if(!(records=malloc(total*sizeof(*records))))r=ENOMEM;
+			if(!(records=kvmalloc(total*sizeof(*records))))r=ENOMEM;
 			else r=blk_registry_snapshot(records,total,&written,&total);
 		}
-		if(r){free(records);return r;}
+		if(r){kvfree(records);return r;}
 	}
 	switch(id){
 		case BLK_PROP_NAME:ipcbus_write_string(w,record.name);break;
@@ -321,7 +322,7 @@ static int block_object_read(ipcbus_writer*w,void*data,unsigned int id){
 		case BLK_PROP_STATISTICS:block_write_statistics(w,&record);break;
 		default:r=EINVAL;
 	}
-	free(records);
+	kvfree(records);
 	return r?:w->error;
 }
 
@@ -586,14 +587,14 @@ static void block_objects_reconcile(void){
 		if(hook)hook();
 #endif
 		if(total){
-			if(!(records=malloc(total*sizeof(*records))))return;
+			if(!(records=kvmalloc(total*sizeof(*records))))return;
 			snapshot_error=blk_registry_snapshot(records,total,&written,&total);
 		}else snapshot_error=0;
 		if(!snapshot_error&&generation==blk_registry_generation()){
 			count=written;
 			break;
 		}
-		free(records),records=NULL;
+		kvfree(records),records=NULL;
 		count=0;
 	}
 	if(snapshot_error||generation!=blk_registry_generation())return;
@@ -623,7 +624,7 @@ static void block_objects_reconcile(void){
 		}
 	}
 	mutex_unlock(&block_objects_lock);
-	free(records);
+	kvfree(records);
 	kernel_uevent_flush();
 }
 
@@ -703,14 +704,14 @@ static int block_snapshot(blk_disk_record**records,size_t*count,uint64_t*generat
 		uint64_t before=blk_registry_generation();
 		int r=blk_registry_snapshot(NULL,0,&written,&total);
 		if(r)return r;
-		blk_disk_record*items=total?malloc(total*sizeof(*items)):NULL;
+		blk_disk_record*items=total?kvmalloc(total*sizeof(*items)):NULL;
 		if(total&&!items)return ENOMEM;
 		r=blk_registry_snapshot(items,total,&written,&total);
 		if(!r&&before==blk_registry_generation()){
 			*records=items;*count=written;*generation=before;
 			return 0;
 		}
-		free(items);
+		kvfree(items);
 		if(r)return r;
 	}
 	return EAGAIN;
@@ -725,7 +726,7 @@ static int block_list_page(ipcbus_kcall*call,void*data){
 	uint64_t generation;
 	blk_disk_record*records;
 	if((r=block_snapshot(&records,&count,&generation)))return -r;
-	if(cursor.set&&cursor.generation!=generation){free(records);return -EAGAIN;}
+	if(cursor.set&&cursor.generation!=generation){kvfree(records);return -EAGAIN;}
 	for(size_t i=1;i<count;i++){
 		blk_disk_record item=records[i];
 		size_t j=i;
@@ -738,12 +739,12 @@ static int block_list_page(ipcbus_kcall*call,void*data){
 	size_t start=0;
 	if(cursor.set){
 		for(;start<count;start++)if(!strcmp(records[start].name,cursor.id))break;
-		if(start==count){free(records);return -EAGAIN;}
+		if(start==count){kvfree(records);return -EAGAIN;}
 		start++;
 	}
 	ipcbus_writer*out=malloc(sizeof(*out));
 	ipcbus_writer*row=malloc(sizeof(*row));
-	if(!out||!row){free(row);free(out);free(records);return -ENOMEM;}
+	if(!out||!row){free(row);free(out);kvfree(records);return -ENOMEM;}
 	ipcbus_writer_init(out,NULL,0);
 	ipcbus_writer_init(row,NULL,0);
 	ipcbus_write_map_begin(out);
@@ -778,7 +779,7 @@ static int block_list_page(ipcbus_kcall*call,void*data){
 	ipcbus_writer_fini(out);
 	free(row);
 	free(out);
-	free(records);
+	kvfree(records);
 	return r?-r:(int)written;
 }
 
