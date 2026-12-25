@@ -121,6 +121,7 @@ int sh_exec_external(const char*file,char*const argv[],char*const env[]){
 	const char*part;
 	const char*end;
 	size_t length;
+	int error=ENOENT;
 	if(strchr(file,'/'))return execve(file,argv,env);
 	part=sh_get_var("PATH");
 	if(!*part)part="/bin:/sbin";
@@ -136,10 +137,11 @@ int sh_exec_external(const char*file,char*const argv[],char*const env[]){
 			path[length]='/';
 			strlcpy(path+length+1,file,sizeof(path)-length-1);
 			execve(path,argv,env);
+			if(errno!=ENOENT&&errno!=ENOTDIR)error=errno;
 		}
 		if(!*end)break;
 		part=end+1;
 	}
-	errno=ENOENT;
+	errno=error;
 	return -1;
 }

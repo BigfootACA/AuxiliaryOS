@@ -548,6 +548,7 @@ int execvp(const char*file,char*const argv[]){
 	char path[512];
 	const char*p,*end;
 	size_t n;
+	int error=ENOENT;
 	if(strchr(file,'/'))return execve(file,argv,environ);
 	p=env_value("PATH");
 	if(!p)p="/bin:/sbin";
@@ -559,11 +560,12 @@ int execvp(const char*file,char*const argv[]){
 			memcpy(path,p,n),path[n]='/';
 			strlcpy(path+n+1,file,sizeof(path)-n-1);
 			execve(path,argv,environ);
+			if(errno!=ENOENT&&errno!=ENOTDIR)error=errno;
 		}
 		if(!*end)break;
 		p=end+1;
 	}
-	errno=ENOENT;
+	errno=error;
 	return -1;
 }
 
