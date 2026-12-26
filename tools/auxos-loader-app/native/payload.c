@@ -111,8 +111,9 @@ int akl_write_file_atomic(const char *path, const void *data, size_t len, uid_t 
 	r = open_parent(path, owner, &dirfd, &leaf);
 	if (r) return r;
 	stat_result = fstatat(dirfd, leaf, &st, AT_SYMLINK_NOFOLLOW);
+	/* Older versions wrote it as root. It is replaced, not written to, so that one will do. */
 	if (!stat_result &&
-	    (!S_ISREG(st.st_mode) || st.st_uid != owner)) {
+	    (!S_ISREG(st.st_mode) || (st.st_uid != owner && st.st_uid != 0))) {
 		r = -EPERM;
 		goto out;
 	}
