@@ -310,6 +310,8 @@ int desktop_session_refresh_displays(
 					desktop_session_display_add(options,text,id)<0){saved=errno?:EOVERFLOW;break;}
 				display=&options->displays[options->display_count-1U];
 				strncpy(display->key,snapshot->key,sizeof(display->key)-1U);
+				/* It was added with its id there: nothing changed on an output just found. */
+				display->transport_index=snapshot->transport_index;
 			}
 			if(display->transport_index!=snapshot->transport_index)
 				display->relayout=true;

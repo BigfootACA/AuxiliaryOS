@@ -1126,9 +1126,9 @@ static void test_output_rotation_relayout(void){
 	desktop_session_output output={.key="rotated",.attach_generation=1,.attachment=1,.present=true};
 	reset_options(&options);
 	check(desktop_session_refresh_displays(&options,&listing,&output)==0&&
-		options.display_count==1&&options.displays[0].attach_generation==1,
-		"a first snapshot adds the output");
-	options.displays[0].relayout=false;
+		options.display_count==1&&options.displays[0].attach_generation==1&&
+		!options.displays[0].relayout,
+		"a first snapshot adds the output, which needs no relayout");
 	output.geometry.width=1024,output.geometry.height=768;
 	check(desktop_session_refresh_displays(&options,&listing,&output)==0&&
 		!options.displays[0].relayout,"the first size listed needs no relayout");
