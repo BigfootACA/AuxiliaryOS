@@ -53,6 +53,7 @@ static void bootmenu_ui_transition_done(lv_anim_t*animation){
 			aux_lv_window_client(ui->window),false,2
 		);
 	ui->running=false;
+	gui_window_interrupt();
 }
 
 static void bootmenu_ui_start_handoff(bootmenu_ui*ui){
@@ -145,11 +146,23 @@ static void bootmenu_ui_interaction(lv_event_t*event){
 	bootmenu_ui_cancel_countdown(ui);
 }
 
+/* The loop sleeps until it is told: what a callback asks for is done between two waits. */
+static void bootmenu_ui_request_boot(bootmenu_ui*ui,bool automatic){
+	ui->boot_requested=true;
+	if(automatic)ui->automatic_boot_requested=true;
+	gui_window_interrupt();
+}
+
+static void bootmenu_ui_request_fallback(bootmenu_ui*ui){
+	ui->fallback_requested=true;
+	gui_window_interrupt();
+}
+
 static void bootmenu_ui_deferred_boot(lv_timer_t*timer){
 	bootmenu_ui*ui=lv_timer_get_user_data(timer);
 	if(ui->deferred_wakeup==timer)ui->deferred_wakeup=NULL;
 	lv_timer_delete(timer);
-	if(!ui->chosen)ui->boot_requested=true,ui->automatic_boot_requested=true;
+	if(!ui->chosen)bootmenu_ui_request_boot(ui,true);
 }
 
 void bootmenu_ui_policy_copy(bootmenu_view_policy*target,
@@ -297,8 +310,8 @@ static void bootmenu_ui_key(lv_event_t*event){
 		bootmenu_ui_mark(ui,next,true);
 		ui->chosen=true;
 		bootmenu_ui_cancel_countdown(ui);
-	}else if(key==LV_KEY_ENTER)ui->boot_requested=true;
-	else if(bootmenu_view_is_error_key(key))ui->fallback_requested=true;
+	}else if(key==LV_KEY_ENTER)bootmenu_ui_request_boot(ui,false);
+	else if(bootmenu_view_is_error_key(key))bootmenu_ui_request_fallback(ui);
 	bootmenu_ui_interaction(event);
 }
 
@@ -321,7 +334,7 @@ static void bootmenu_ui_card_clicked(lv_event_t*event){
 
 static void bootmenu_ui_boot_clicked(lv_event_t*event){
 	bootmenu_ui*ui=lv_event_get_user_data(event);
-	if(ui)ui->boot_requested=true;
+	if(ui)bootmenu_ui_request_boot(ui,false);
 }
 
 static void bootmenu_ui_manage_clicked(lv_event_t*event){
@@ -560,7 +573,7 @@ static void bootmenu_ui_tick(lv_timer_t*timer){
 	if(--ui->remaining<=0){
 		if(ui->entries_error[0])bootmenu_ui_update_countdown(ui);
 		bootmenu_ui_cancel_countdown(ui);
-		ui->boot_requested=true,ui->automatic_boot_requested=true;
+		bootmenu_ui_request_boot(ui,true);
 		return;
 	}
 	bootmenu_ui_update_countdown(ui);
@@ -571,8 +584,7 @@ static void bootmenu_ui_start_countdown(bootmenu_ui*ui,int seconds){
 	ui->countdown_armed=true;
 	if(!seconds){
 		ui->deferred_wakeup=lv_timer_create(bootmenu_ui_deferred_boot,1,ui);
-		if(!ui->deferred_wakeup)
-			ui->boot_requested=true,ui->automatic_boot_requested=true;
+		if(!ui->deferred_wakeup)bootmenu_ui_request_boot(ui,true);
 		return;
 	}
 	ui->remaining=seconds;
@@ -865,13 +877,13 @@ static void bootmenu_ui_booted(int bus,int async,const ipcbus_message*message,vo
 		snprintf(text,sizeof(text),_("Cannot start %s: %s"),ui->booting_title,strerror(error));
 		for(size_t at=0;at<ui->list.count;at++)
 			if(!strcmp(ui->list.entries[at].id,ui->booting_id))ui->list.entries[at].bad=true;
-		ui->fallback_requested=true;
+		bootmenu_ui_request_fallback(ui);
 	}
 	else if(ipcbus_view_int(ipcbus_view_get(message->value,"status"),&status)&&status)
 		snprintf(text,sizeof(text),_("%s returned an error"),ui->booting_title);
 	else{
 		snprintf(text,sizeof(text),_("%s returned"),ui->booting_title);
-		ui->fallback_requested=true;
+		bootmenu_ui_request_fallback(ui);
 	}
 	if(ui->one_shot_error[0]){
 		char detail[sizeof(text)];
@@ -977,6 +989,7 @@ static void bootmenu_ui_on_shown(int bus,int sub,const ipcbus_message*message,vo
 	(void)bus,(void)sub;
 	if(message->type==IPCBUS_MSG_CHANGED&&ipcbus_view_int(message->value,&shown)&&shown){
 		ui->desktop_shown=true;
+		gui_window_interrupt();
 		if(ui->continue_timeout){
 			lv_timer_delete(ui->continue_timeout);
 			ui->continue_timeout=NULL;
@@ -989,6 +1002,7 @@ static void bootmenu_ui_continue_timeout(lv_timer_t*timer){
 	if(ui->continue_timeout==timer)ui->continue_timeout=NULL;
 	lv_timer_delete(timer);
 	if(ui->continuing&&!ui->desktop_shown)ui->desktop_shown=true;
+	gui_window_interrupt();
 }
 
 static void bootmenu_ui_start_continue_timeout(bootmenu_ui*ui){
@@ -1126,8 +1140,10 @@ static void bootmenu_ui_take_screen(bootmenu_ui*ui){
 
 int bootmenu_ui_run(bootmenu_ui*ui){
 	struct aux_lv_window_create options;
-	int bus;
+	int bus,wait;
 	if(!ui){errno=EINVAL;return -1;}
+	/* Without it nothing ends a wait, so the loop looks at what was asked for now and then. */
+	wait=gui_window_interrupt_open()<0?BOOTMENU_FADE_STEP_MS:-1;
 	/* The kernel shows the wordmark while the menu gets ready. */
 	if(!ui->app)(void)gui_window_output_boot_logo(ui->output,WINDOW_BOOT_LOGO_REVEAL,0,0,0);
 	/*
@@ -1180,22 +1196,21 @@ int bootmenu_ui_run(bootmenu_ui*ui){
 		bootmenu_ui_set_status(ui,text);
 	}
 	ui->running=true;
-		/* Wait for input, a window event, or the next LVGL timer deadline. */
+	/* Input, window events and timers are served inside the wait; a request ends it. */
 	while(ui->running){
-		if(aux_lv_window_poll(ui->window,-1)<0){
+		gui_window_interrupt_clear();
+		if(ui->boot_requested)bootmenu_ui_boot(ui);
+		if(ui->fallback_requested)bootmenu_ui_fallback(ui);
+		/* A one-shot timer releases the screen if the shell never appears. */
+		if(ui->continuing&&ui->desktop_shown&&!ui->transitioning&&!ui->transition_done)
+			bootmenu_ui_start_handoff(ui);
+		if(!ui->running||(ui->continuing&&ui->transition_done))break;
+		if(aux_lv_window_poll(ui->window,wait)<0){
 			/* Closing the app's frame answers ENODEV until the destroyed event is read. */
 			if(ui->app&&errno==ENODEV)break;
 			goto fail;
 		}
 		if(!aux_lv_window_alive(ui->window))break;
-		if(ui->boot_requested)bootmenu_ui_boot(ui);
-		if(ui->fallback_requested)bootmenu_ui_fallback(ui);
-		/* A one-shot timer releases the screen if the shell never appears. */
-		if(ui->continuing){
-			if(ui->desktop_shown&&!ui->transitioning&&!ui->transition_done)
-				bootmenu_ui_start_handoff(ui);
-		}
-		if(ui->continuing&&ui->transition_done)break;
 	}
 	bootmenu_ui_cancel_countdown(ui);
 	if(ui->continue_timeout){
