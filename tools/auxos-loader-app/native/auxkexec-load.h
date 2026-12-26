@@ -66,7 +66,7 @@ struct akl_options {
 	bool auto_place;		/* the module places all destinations */
 	uint64_t ram_mb;		/* claim this much RAM (needs auto_place) */
 	bool full_mem;			/* every 2 MiB block Android owns (auto_place) */
-	bool require_readonly;		/* App policy: require qcom_ufs.readonly=1 */
+	bool require_readonly;		/* refuse without qcom_ufs.readonly=1 */
 	bool dry_run;			/* plan and check; do not touch the module */
 	bool skip_checks;		/* test only: leave the range checks to the module */
 };

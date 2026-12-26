@@ -50,12 +50,11 @@ class LauncherCmdlineTest {
     }
 
     @Test
-    fun readonlyParameterIsRequiredAndCannotBeToggledOff() {
-        assertNotNull(LauncherViewModel.cmdlineError("loglevel=6"))
-        assertNotNull(LauncherViewModel.cmdlineError("qcom_ufs.readonly=0"))
+    fun readonlyParameterIsOptional() {
+        assertNull(LauncherViewModel.cmdlineError("loglevel=6"))
         assertNull(LauncherViewModel.cmdlineError("qcom_ufs.readonly=1 loglevel=6"))
         assertEquals(
-            "qcom_ufs.readonly=1 loglevel=6",
+            "loglevel=6",
             toggleParam("qcom_ufs.readonly=1 loglevel=6", "qcom_ufs.readonly=1"),
         )
         assertEquals(

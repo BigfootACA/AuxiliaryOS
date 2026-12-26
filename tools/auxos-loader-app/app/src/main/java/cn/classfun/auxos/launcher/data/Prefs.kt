@@ -12,7 +12,7 @@ class Prefs(context: Context) {
         /** The default AuxOS command line; the loader appends the bootloader's keys. */
         const val DEFAULT_CMDLINE =
             "loglevel=6 panic=30 qcom_scm.download_mode=mini " +
-                "usb_gadget_functions=adb qcom_ufs.readonly=1 display_no_firmware_fb"
+                "usb_gadget_functions=adb display_no_firmware_fb"
 
         /** The default of older versions: kept unchanged, it follows the new one. */
         private const val OLD_DEFAULT_CMDLINE =

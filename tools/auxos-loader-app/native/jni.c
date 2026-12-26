@@ -120,7 +120,6 @@ Java_cn_classfun_auxos_launcher_kexec_NativeLoader_load(
 	o.cmdline = s_cmdline;
 	o.out_tree = s_out;
 	o.file_owner = (uint32_t)file_owner;
-	o.require_readonly = true;
 	o.auto_place = auto_place;
 	if (image_addr)
 		o.image_addr = (uint64_t)image_addr;

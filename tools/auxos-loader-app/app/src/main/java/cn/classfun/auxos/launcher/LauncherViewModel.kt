@@ -297,12 +297,9 @@ class LauncherViewModel(app: Application) : AndroidViewModel(app) {
 
     companion object {
         const val CMDLINE_MAX = 2048
-        private const val REQUIRED_CMDLINE_TOKEN = "qcom_ufs.readonly=1"
 
         private fun cmdlinePolicyError(c: String): String? {
             val tokens = c.split(Regex("[\\t-\\r ]+")).filter { it.isNotEmpty() }
-            val readonly = tokens.filter { it.substringBefore('=') == "qcom_ufs.readonly" }
-            if (readonly != listOf(REQUIRED_CMDLINE_TOKEN)) return "必须且只能包含 $REQUIRED_CMDLINE_TOKEN"
             for (token in tokens) {
                 val key = if (token.length >= 2 && token.substring(0, 2).equals("no", ignoreCase = true))
                     token.substring(2) else token
