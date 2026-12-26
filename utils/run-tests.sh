@@ -1526,6 +1526,9 @@ run_case(){
 		# more processes than any of the process tools first makes room for
 		toolbox-limits)memory=2048;;
 		file-reclaim)memory=512;;
+		# Its 160 waiting children need some 47M, about 290K each; with 384M the
+		# test image leaves 40M free and fork fails with ENOMEM near the 147th.
+		cgroup-writes)memory=512;;
 		file-reclaim-numa)
 			memory=512
 			smp="$cpus,sockets=$cpus,cores=1,threads=1"
