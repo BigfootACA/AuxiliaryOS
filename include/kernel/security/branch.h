@@ -25,6 +25,23 @@
 #define SECURITY_ASM_ALIGN ""
 #endif
 
+#if defined(__arm__)
+#define security_hook_active(name) ({ \
+	__label__ active, done; \
+	bool result = false; \
+	__asm__ goto( \
+		SECURITY_ASM_ALIGN "1: " SECURITY_ASM_NOP \
+		".pushsection .data.security_branch,\"aw\"\n.balign 8\n" \
+		"2: " SECURITY_ASM_PTR "1b, %l[active], security_hook_table + %c[off]\n.popsection\n" \
+		".pushsection .init.data,\"aw\"\n.balign 8\n" \
+			SECURITY_ASM_PTR "%c[type], 2b\n.popsection\n" \
+			: : [off] "i" (__builtin_offsetof(__typeof__(security_hook_table), name.count)), \
+			  [type] "i" (INITDATA_SECURITY_BRANCH) : : active); \
+	goto done; \
+active: result = true; \
+done: result; \
+})
+#else
 #define security_hook_active(name) ({ \
 	__label__ active, done; \
 	bool result = false; \
@@ -40,5 +57,6 @@
 active: result = true; \
 done: result; \
 })
+#endif
 
 #endif

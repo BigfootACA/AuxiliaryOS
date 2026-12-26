@@ -322,8 +322,8 @@ static int mount_userdata_root_locked(void){
 	file*target=NULL;
 	filesystem*fs=NULL;
 	if(userdata.mounted)return 0;
-	int r=file_mkdir(filesystem_get_root(),&target,FBE_ROOT+1,0700);
-	if(r==EEXIST)r=file_open(filesystem_get_root(),&target,FBE_ROOT+1,FILE_READ|FILE_DIR|FILE_NOFOLLOW);
+	int r=file_mkdir(filesystem_get_root(),&target,&FBE_ROOT[1],0700);
+	if(r==EEXIST)r=file_open(filesystem_get_root(),&target,&FBE_ROOT[1],FILE_READ|FILE_DIR|FILE_NOFOLLOW);
 	if(r)return r;
 	r=filesystem_mount_ex(target,"android_data","userdata",&userdata,
 		MS_RDONLY|MS_NODEV|MS_NOSUID|MS_NOEXEC,"ro,allow_mounted",&fs);
