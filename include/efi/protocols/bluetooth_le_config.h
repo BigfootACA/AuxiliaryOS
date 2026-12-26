@@ -97,7 +97,15 @@ extern const efi_guid gEfiBluetoothLeConfigProtocolGuid;
 
 static_assert(sizeof(efi_bluetooth_le_address) == 7, "UEFI Bluetooth LE address ABI");
 static_assert(sizeof(efi_bluetooth_le_scan_parameter) == 12, "UEFI Bluetooth LE scan ABI");
-static_assert(sizeof(efi_bluetooth_le_scan_info) == 32, "UEFI Bluetooth LE scan info ABI");
+/*
+ * UEFI Specification v2.10, Section 29.5 (EFI_BLUETOOTH_LE_CONFIG_PROTOCOL)
+ * and Section 2.3.1 (natural data alignment):
+ *   EFI_BLUETOOTH_LE_SCAN_INFO: 2 * 7-byte BLUETOOTH_LE_ADDRESS + UINT8 +
+ *   INT8 = 16 bytes, followed by UINTN AdvertisementDataSize and
+ *   VOID *AdvertisementData -> 32 bytes (64-bit) / 24 bytes (32-bit).
+ */
+static_assert(sizeof(efi_bluetooth_le_scan_info) == 16 + 2 * sizeof(void *),
+	"UEFI Bluetooth LE scan info ABI");
 static_assert(sizeof(efi_bluetooth_le_connect_parameter) == 16,
 	"UEFI Bluetooth LE connect ABI");
 static_assert(sizeof(efi_bluetooth_le_config_protocol) == 12 * sizeof(void *),

@@ -272,23 +272,51 @@ struct snd_ctl_tlv{
 #define SNDRV_CTL_VERSION SNDRV_PROTOCOL_VERSION(2,0,10)
 #define SNDRV_PCM_VERSION SNDRV_PROTOCOL_VERSION(2,0,16)
 
+/*
+ * Linux UAPI include/uapi/sound/asound.h ABI sizes and ioctl encodings.
+ * Fixed-width structs (no long/pointer fields whose size changes layout)
+ * match identically on LP64 and ILP32 with 64-bit struct timespec.
+ */
 _Static_assert(sizeof(struct snd_pcm_info)==288,"snd_pcm_info ABI");
-_Static_assert(sizeof(struct snd_pcm_hw_params)==608,"snd_pcm_hw_params ABI");
-_Static_assert(sizeof(struct snd_pcm_sw_params)==136,"snd_pcm_sw_params ABI");
-_Static_assert(sizeof(struct snd_pcm_status)==152,"snd_pcm_status ABI");
-_Static_assert(sizeof(struct snd_xferi)==24,"snd_xferi ABI");
 _Static_assert(sizeof(struct snd_pcm_sync_ptr)==136,"snd_pcm_sync_ptr ABI");
 _Static_assert(sizeof(struct snd_ctl_card_info)==376,"snd_ctl_card_info ABI");
 _Static_assert(sizeof(struct snd_ctl_elem_id)==64,"snd_ctl_elem_id ABI");
-_Static_assert(sizeof(struct snd_ctl_elem_list)==80,"snd_ctl_elem_list ABI");
 _Static_assert(sizeof(struct snd_ctl_elem_info)==272,"snd_ctl_elem_info ABI");
-_Static_assert(sizeof(struct snd_ctl_elem_value)==1224,
-	"snd_ctl_elem_value ABI");
-_Static_assert(SNDRV_PCM_IOCTL_HW_PARAMS==0xc2604111UL,
-	"snd_pcm_hw_params ioctl");
 _Static_assert(SNDRV_PCM_IOCTL_INFO==0x81204101UL,
 	"snd_pcm_info ioctl");
 _Static_assert(SNDRV_CTL_IOCTL_CARD_INFO==0x81785501UL,
 	"snd_ctl_card_info ioctl");
+#if __SIZEOF_LONG__ == 8
+/* LP64 Linux UAPI sound/asound.h (8-byte long/snd_pcm_uframes_t/pointers). */
+_Static_assert(sizeof(struct snd_pcm_hw_params)==608,"snd_pcm_hw_params ABI");
+_Static_assert(sizeof(struct snd_pcm_sw_params)==136,"snd_pcm_sw_params ABI");
+_Static_assert(sizeof(struct snd_pcm_status)==152,"snd_pcm_status ABI");
+_Static_assert(sizeof(struct snd_xferi)==24,"snd_xferi ABI");
+_Static_assert(sizeof(struct snd_ctl_elem_list)==80,"snd_ctl_elem_list ABI");
+_Static_assert(sizeof(struct snd_ctl_elem_value)==1224,
+	"snd_ctl_elem_value ABI");
+_Static_assert(SNDRV_PCM_IOCTL_HW_PARAMS==0xc2604111UL,
+	"snd_pcm_hw_params ioctl");
+#else
+/*
+ * ILP32 + 64-bit time_t (16-byte struct timespec per include/stdc/time.h,
+ * 4-byte long/snd_pcm_uframes_t/pointers) Linux UAPI sound/asound.h layout:
+ *   snd_pcm_hw_params:  608 - 4 (fifo_size) = 604 (_IOWR('A',0x11,604)=0xc25c4111)
+ *   snd_pcm_sw_params:  12 + 7*4 + 8 + 56 = 104
+ *   snd_pcm_status:     8 + 2*16 + 6*4 + 8 + 2*16 + 4 + 20 = 128
+ *   snd_xferi:          3*4 = 12
+ *   snd_ctl_elem_list:  16 + 4 + 50 + 2 pad = 72
+ *   snd_ctl_elem_value: 64 + 4 + 4 pad + 512 + 128 = 712
+ */
+_Static_assert(sizeof(struct snd_pcm_hw_params)==604,"snd_pcm_hw_params ABI");
+_Static_assert(sizeof(struct snd_pcm_sw_params)==104,"snd_pcm_sw_params ABI");
+_Static_assert(sizeof(struct snd_pcm_status)==128,"snd_pcm_status ABI");
+_Static_assert(sizeof(struct snd_xferi)==12,"snd_xferi ABI");
+_Static_assert(sizeof(struct snd_ctl_elem_list)==72,"snd_ctl_elem_list ABI");
+_Static_assert(sizeof(struct snd_ctl_elem_value)==712,
+	"snd_ctl_elem_value ABI");
+_Static_assert(SNDRV_PCM_IOCTL_HW_PARAMS==0xc25c4111UL,
+	"snd_pcm_hw_params ioctl");
+#endif
 
 #endif

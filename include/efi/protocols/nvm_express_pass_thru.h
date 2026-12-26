@@ -110,6 +110,17 @@ static_assert(offsetof(efi_nvm_express_completion,dw0)==0,"NVM Express DW0 ABI")
 static_assert(offsetof(efi_nvm_express_completion,dw1)==4,"NVM Express DW1 ABI");
 static_assert(offsetof(efi_nvm_express_completion,dw2)==8,"NVM Express DW2 ABI");
 static_assert(offsetof(efi_nvm_express_completion,dw3)==12,"NVM Express DW3 ABI");
+/*
+ * UEFI Specification v2.10, Section 14.9 (EFI_NVM_EXPRESS_PASS_THRU_PROTOCOL
+ * and EFI_NVM_EXPRESS_PASS_THRU_COMMAND_PACKET) and Section 2.3.1 (natural C
+ * struct alignment):
+ *   - 64-bit (WORD_SIZE == 8): packet offsets 0/8/16/24/32/36/40/48 -> 56B;
+ *     protocol table has 5 pointers -> 40B.
+ *   - 32-bit (WORD_SIZE == 4): packet offsets 0/8/12/16/20/24/28/32 with 4B
+ *     tail pad to 8-byte CommandTimeout alignment -> 40B;
+ *     protocol table has 5 pointers -> 20B.
+ */
+#if WORD_SIZE == 8
 static_assert(sizeof(efi_nvm_express_packet)==56,"NVM Express packet ABI");
 static_assert(offsetof(efi_nvm_express_packet,command_timeout)==0,"NVM Express timeout ABI");
 static_assert(offsetof(efi_nvm_express_packet,transfer_buffer)==8,"NVM Express transfer buffer ABI");
@@ -125,5 +136,22 @@ static_assert(offsetof(efi_nvm_express_pass_thru,pass_thru)==8,"NVM Express Pass
 static_assert(offsetof(efi_nvm_express_pass_thru,get_next_namespace)==16,"NVM Express namespace enumeration ABI");
 static_assert(offsetof(efi_nvm_express_pass_thru,build_device_path)==24,"NVM Express path builder ABI");
 static_assert(offsetof(efi_nvm_express_pass_thru,get_namespace)==32,"NVM Express path parser ABI");
+#else
+static_assert(sizeof(efi_nvm_express_packet)==40,"NVM Express packet ABI");
+static_assert(offsetof(efi_nvm_express_packet,command_timeout)==0,"NVM Express timeout ABI");
+static_assert(offsetof(efi_nvm_express_packet,transfer_buffer)==8,"NVM Express transfer buffer ABI");
+static_assert(offsetof(efi_nvm_express_packet,transfer_length)==12,"NVM Express transfer length ABI");
+static_assert(offsetof(efi_nvm_express_packet,metadata_buffer)==16,"NVM Express metadata buffer ABI");
+static_assert(offsetof(efi_nvm_express_packet,metadata_length)==20,"NVM Express metadata length ABI");
+static_assert(offsetof(efi_nvm_express_packet,queue_type)==24,"NVM Express queue type ABI");
+static_assert(offsetof(efi_nvm_express_packet,nvme_cmd)==28,"NVM Express command pointer ABI");
+static_assert(offsetof(efi_nvm_express_packet,nvme_completion)==32,"NVM Express completion pointer ABI");
+static_assert(sizeof(efi_nvm_express_pass_thru)==20,"NVM Express protocol ABI");
+static_assert(offsetof(efi_nvm_express_pass_thru,mode)==0,"NVM Express mode pointer ABI");
+static_assert(offsetof(efi_nvm_express_pass_thru,pass_thru)==4,"NVM Express PassThru ABI");
+static_assert(offsetof(efi_nvm_express_pass_thru,get_next_namespace)==8,"NVM Express namespace enumeration ABI");
+static_assert(offsetof(efi_nvm_express_pass_thru,build_device_path)==12,"NVM Express path builder ABI");
+static_assert(offsetof(efi_nvm_express_pass_thru,get_namespace)==16,"NVM Express path parser ABI");
+#endif
 
 #endif

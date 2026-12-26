@@ -39,7 +39,13 @@ struct efi_hii_popup_protocol{
 	efi_hii_create_popup create_popup;
 };
 
-static_assert(sizeof(efi_hii_popup_protocol)==sizeof(uint64_t)+sizeof(void*),"HII Popup ABI mismatch");
+/*
+ * UEFI Specification v2.10, Section 34.10 (EFI_HII_POPUP_PROTOCOL) and
+ * Section 2.3.1 (natural data alignment): UINT64 Revision (align 8) +
+ * EFI_HII_CREATE_POPUP CreatePopup (pointer) pads to 16 bytes on both
+ * 64-bit and 32-bit (AAPCS / RV32) ABIs.
+ */
+static_assert(sizeof(efi_hii_popup_protocol)==16,"HII Popup ABI mismatch");
 extern const efi_guid gEfiHiiPopupProtocolGuid;
 
 #endif
