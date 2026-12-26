@@ -4840,6 +4840,105 @@ static void test_snap_shortcuts(void){
 		"mobile layout rejects desktop snap shortcuts");
 }
 
+static void wm_test_key(wm_state*state,uint32_t target,uint16_t code,int32_t value){
+	struct window_event event={
+		.type=WINDOW_EVENT_KEYBOARD_KEY,
+		.flags=WINDOW_EVENT_GLOBAL|WINDOW_EVENT_HAS_TARGET,
+		.window_id=target,
+		.input={.input_code=code,.input_value=value},
+	};
+	check(wm_handle_global_key(state,&event)==0,"a shortcut never stops the manager");
+}
+
+/* One Tab: what the focus is on after it. */
+static uint32_t wm_test_tab(wm_state*state){
+	wm_test_key(state,wm_test_focused_id,KEY_TAB,1);
+	wm_test_key(state,wm_test_focused_id,KEY_TAB,0);
+	return wm_test_focused_id;
+}
+
+/* Applications that fill the screen have no frame, and a keyboard still reaches them. */
+static void test_frameless_shortcuts(void){
+	static wm_state state;
+	static wm_action_mock mock;
+	const uint32_t visible=WINDOW_STATE_VISIBLE;
+	wm_mock_state_init(&state,&mock);
+	state.mobile_layout=true;
+	state.output_width=1000;
+	state.output_height=700;
+	wm_test_window_fixture=true;
+	wm_test_window_count=4;
+	wm_test_windows[0]=(gui_window_manager_window){.id=11,.birth=111,.index=0,.flags=visible,
+		.desktop_id=2,.z=1,.width=1000,.height=700,.title="First"};
+	wm_test_windows[1]=(gui_window_manager_window){.id=12,.birth=112,.index=1,.flags=visible,
+		.desktop_id=2,.z=5,.width=1000,.height=700,.title="Second"};
+	wm_test_windows[2]=(gui_window_manager_window){.id=13,.birth=113,.index=2,
+		.desktop_id=2,.z=3,.width=1000,.height=700,.title="Third"};
+	wm_test_windows[3]=(gui_window_manager_window){.id=14,.birth=114,.index=3,.flags=visible,
+		.desktop_id=2,.z=9,.width=1000,.height=700,.role=WINDOW_ROLE_SHELL,.title="Shell"};
+	state.shell_window_id=14;
+	wm_test_focused_id=12;
+	check(wm_test_tab(&state)==12&&!mock.count,"Tab without Alt belongs to the application");
+	wm_test_key(&state,12,KEY_LEFTALT,1);
+	check(wm_test_tab(&state)==13&&(wm_test_windows[2].flags&visible)&&
+		state.navigation_action==WM_NAV_ACTION_QUICK&&state.navigation_window==13,
+		"Alt+Tab brings up the application used before, put away or not, and tells the shell");
+	check(wm_test_tab(&state)==11,"another Tab with Alt held goes one further back");
+	check(wm_test_tab(&state)==12,"Alt+Tab goes round without stopping at the shell");
+	wm_test_key(&state,12,KEY_LEFTALT,0);
+	wm_test_windows[2].z=6;
+	wm_test_windows[1].z=7;
+	wm_test_windows[2].flags|=visible;
+	wm_test_key(&state,12,KEY_LEFTALT,1);
+	check(wm_test_tab(&state)==13,"letting Alt go starts again from the latest used");
+	wm_test_key(&state,13,KEY_LEFTALT,0);
+	wm_test_key(&state,13,KEY_LEFTALT,1);
+	mock.transient_action=WM_TEST_ACTIVATE;
+	mock.transient_id=12;
+	mock.transient_failures=1;
+	mock.transient_error=ENOENT;
+	check(wm_test_tab(&state)==11,"an application that just ended is passed over");
+	wm_test_key(&state,11,KEY_LEFTALT,0);
+	wm_test_key(&state,14,KEY_LEFTALT,1);
+	wm_test_focused_id=14;
+	mock.count=0;
+	check(wm_test_tab(&state)==14&&!mock.count,"the shell handles the key itself while in front");
+	wm_test_focused_id=11;
+	strcpy(wm_test_windows[3].title,"Lock Screen");
+	wm_test_windows[3].role=WINDOW_ROLE_NONE;
+	check(wm_test_tab(&state)==11&&!mock.count,"nothing is switched under a lock screen");
+	wm_test_key(&state,11,KEY_LEFTALT,0);
+	strcpy(wm_test_windows[3].title,"Shell");
+	wm_test_windows[3].role=WINDOW_ROLE_SHELL;
+	wm_test_key(&state,11,KEY_Q,1);
+	check(!mock.count,"Q without Meta belongs to the application");
+	wm_test_key(&state,11,KEY_LEFTMETA,1);
+	wm_test_key(&state,11,KEY_Q,1);
+	check(mock.count==1&&wm_mock_action(&mock,0,WM_TEST_CLOSE,11,0)&&mock.last_birth==111,
+		"Meta+Q asks an application without a frame to close");
+	mock.count=0;
+	mock.transient_action=WM_TEST_CLOSE;
+	mock.transient_id=11;
+	mock.transient_failures=2;
+	mock.transient_error=EAGAIN;
+	wm_test_key(&state,11,KEY_Q,1);
+	check(!mock.transient_failures&&mock.count==3&&wm_mock_action(&mock,2,WM_TEST_CLOSE,11,0),
+		"and asks again while the display still hands it the key");
+	mock.count=0;
+	wm_test_key(&state,14,KEY_Q,1);
+	check(!mock.count,"Meta+Q leaves the shell alone");
+	state.locked=true;
+	wm_test_key(&state,11,KEY_Q,1);
+	state.locked=false;
+	state.kiosk.active=true;
+	wm_test_key(&state,11,KEY_Q,1);
+	state.kiosk.active=false;
+	check(!mock.count,"neither a lock nor a kiosk lets Meta+Q close anything");
+	wm_test_window_fixture=false;
+	wm_test_window_count=0;
+	wm_test_focused_id=0;
+}
+
 static void test_maximize_rollback(void){
 	static wm_state state;
 	static wm_action_mock mock;
@@ -8911,6 +9010,7 @@ int main(int argc,char**argv){
 	test_snap_placement();
 	test_drag_edge_placement();
 	test_snap_shortcuts();
+	test_frameless_shortcuts();
 	test_snap_output_reflow();
 	test_maximize_rollback();
 	test_nested_transient_geometry();

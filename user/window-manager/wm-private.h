@@ -60,6 +60,7 @@ enum wm_frame_request{
 /* How close to the bottom edge counts as asking for the launcher. */
 #define WM_BOTTOM_EDGE_REVEAL 2
 #define WM_DESKTOP_LIST_MAX 16U
+#define WM_SWITCH_CAPACITY 16U
 #define WM_MIGRATION_CLIENT_MAX 16U
 #define WM_FULLSCREEN_MAX 8U
 #define WM_CUTOUT_EXTEND_MAX 16U
@@ -704,6 +705,9 @@ struct wm_state{
 	bool activity_pending;
 	/* Modifier state of the global key stream, for window shortcuts. */
 	bool alt_pressed;
+	/* What Alt+Tab goes through while Alt is held, and where it is; empty before the first Tab. */
+	wm_window_ref switch_refs[WM_SWITCH_CAPACITY];
+	size_t switch_count,switch_at;
 	bool meta_pressed;
 	bool gesture_touches_cancelled;
 	bool bottom_edge_armed;

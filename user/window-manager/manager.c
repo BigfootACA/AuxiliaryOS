@@ -1077,6 +1077,8 @@ void wm_note_bottom_edge(wm_state*state,int64_t global_y){
 }
 
 static int wm_target_focus_serial(wm_state*state,uint32_t id,uint64_t*serial);
+static void wm_switch_application(wm_state*state,uint32_t focused);
+static void wm_close_application(wm_state*state,uint32_t focused);
 
 int wm_handle_global_key(wm_state*state,const struct window_event*event){
 	wm_frame*frame;
@@ -1087,6 +1089,7 @@ int wm_handle_global_key(wm_state*state,const struct window_event*event){
 	case KEY_LEFTALT:
 	case KEY_RIGHTALT:
 		state->alt_pressed=event->input.input_value!=0;
+		if(!state->alt_pressed)state->switch_count=0;
 		return 0;
 	case KEY_LEFTMETA:
 	case KEY_RIGHTMETA:
@@ -1136,7 +1139,17 @@ int wm_handle_global_key(wm_state*state,const struct window_event*event){
 		return 0;
 	}
 	if(!(event->flags&WINDOW_EVENT_HAS_TARGET))return 0;
-	if(!(frame=wm_find_client(state,event->window_id)))return 0;
+	frame=wm_find_client(state,event->window_id);
+	/* An application without a frame can be left and closed all the same. */
+	if(state->mobile_layout&&code==KEY_TAB&&state->alt_pressed){
+		wm_switch_application(state,event->window_id);
+		return 0;
+	}
+	if(state->mobile_layout&&!frame&&code==KEY_Q&&state->meta_pressed){
+		wm_close_application(state,event->window_id);
+		return 0;
+	}
+	if(!frame)return 0;
 	if(code==KEY_TAB&&state->alt_pressed)return wm_cycle_frame(state,frame);
 	if(!state->meta_pressed)return 0;
 	if(!wm_state_allows_frames(state)&&(code==KEY_LEFT||code==KEY_RIGHT||
@@ -5859,32 +5872,22 @@ static bool wm_owned_foreground(wm_state*state,const ipcbus_message*message,cons
 		focus.birth==state->transients[index].parent.birth;
 }
 
-int32_t wm_on_activate(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
-	wm_state*state=userdata;
-	wm_frame*frame;
-	gui_window_manager_window window;
-	bool shell=wm_trust_shell(state,message);
-	uint32_t id;
-	(void)bus;
-	if(wm_bus_window(message,&id)<0)return wm_bus_error(call,errno);
-	if(wm_authorize_window_control(state,message,id)<0)
-		return wm_bus_error(call,errno);
-	if(wm_system_request_locked(state,id))return wm_bus_error(call,EBUSY);
-	if(!wm_kiosk_allows_window(state,id))return wm_bus_error(call,EPERM);
-	if(wm_user_target(state,message,id,shell,&window)<0)return wm_bus_error(call,errno);
-	if(!shell&&!wm_owned_foreground(state,message,&window))return wm_bus_error(call,EPERM);
+/* Shows a window and gives it the focus, for the user or for its own application. */
+static int wm_bring_window(wm_state*state,gui_window_manager_window window,bool user){
+	const uint32_t id=window.id;
 	wm_window_ref target={id,window.birth};
-	frame=wm_find_frame(state,id);
+	wm_frame*frame=wm_find_frame(state,id);
 	if(frame){
-		if(frame->client_birth!=window.birth)return wm_bus_error(call,ESTALE);
+		if(frame->client_birth!=window.birth){errno=ESTALE;return -1;}
 		bool was_visible=frame->visible;
 		bool was_minimized=frame->minimized;
-		if(wm_frame_restore(state,frame)<0)return wm_bus_error(call,errno);
+		if(wm_frame_restore(state,frame)<0)return -1;
 		if(wm_manager_activate(state,frame->client_id,true)<0){
 			int saved=errno;
 			if(!was_visible)(void)wm_frame_set_visible(state,frame,false);
 			frame->minimized=was_minimized;
-			return wm_bus_error(call,saved);
+			errno=saved;
+			return -1;
 		}
 	}else{
 		bool was_minimized=wm_minimized_remove(state,target);
@@ -5893,8 +5896,7 @@ int32_t wm_on_activate(int bus,ipcbus_call*call,const ipcbus_message*message,voi
 			state->transition.target.birth==window.birth;
 		if(state->transition.active&&state->transition.target.id==id&&!opening_same){
 			wm_transition_finish(state,true);
-			if(wm_user_target(state,message,id,shell,&window)<0)
-				return wm_bus_error(call,errno);
+			if(wm_manager_query_ref(state,target,&window)<0)return -1;
 		}
 		if(!opening_same&&!(window.flags&WINDOW_STATE_VISIBLE)){
 			wm_transition_start_open(state,&window);
@@ -5909,8 +5911,10 @@ int32_t wm_on_activate(int bus,ipcbus_call*call,const ipcbus_message*message,voi
 				);
 		}
 		if(!opening_same&&wm_manager_set_visible(state,id,true)<0){
+			int saved=errno;
 			if(was_minimized)(void)wm_minimized_add(state,target);
-			return wm_bus_error(call,errno);
+			errno=saved;
+			return -1;
 		}
 		if(wm_manager_activate(state,id,true)<0){
 			int saved=errno;
@@ -5918,14 +5922,14 @@ int32_t wm_on_activate(int bus,ipcbus_call*call,const ipcbus_message*message,voi
 				(void)wm_manager_set_visible(state,id,false);
 				(void)wm_minimized_add(state,target);
 			}
-			return wm_bus_error(call,saved);
+			errno=saved;
+			return -1;
 		}
 		if(window.activity&&!window_activity_draws(window.activity))
 			(void)wm_sync_activity(state);
 		(void)wm_restack_cursor(state);
 	}
-	/* The shell's choice of a window is the user's. */
-	wm_focus_observe(state,id,shell);
+	wm_focus_observe(state,id,user);
 	/* The event loop raises the focused pair after pending calls are answered. */
 	state->raised_focus_id=0;
 	if (!(state->transition.active && state->transition.waiting_first_frame)) {
@@ -5933,6 +5937,114 @@ int32_t wm_on_activate(int bus,ipcbus_call*call,const ipcbus_message*message,voi
 		(void)wm_scene_publish(state);
 	}
 	return 0;
+}
+
+/* Whether the user's shortcuts act on it: no part of the shell or the manager. */
+static bool wm_shortcut_window(const wm_state*state,const gui_window_manager_window*window){
+	return window->birth&&!(window->flags&WINDOW_STATE_MANAGER)&&!wm_is_shell_chrome(window)&&
+		window->id!=state->shell_window_id&&window->id!=state->apps_launcher_id&&
+		window->id!=state->ime_window_id;
+}
+
+/*
+ * The applications on the desktop of the focused window: that one, then the others from the top
+ * down, which is the latest used first.
+ */
+static int wm_switch_list(wm_state*state,const gui_window_manager_window*focused){
+	gui_window_manager_status status;
+	gui_window_manager_window window;
+	int32_t depth[WM_SWITCH_CAPACITY];
+	for(unsigned tries=0;tries<8U;tries++){
+		size_t count=0;
+		bool stale=false;
+		if(gui_window_client_manager_status(&state->manager,&status)<0)return -1;
+		for(uint32_t index=0;index<status.window_count;index++){
+			int32_t z;
+			size_t at;
+			if(gui_window_client_manager_window(
+				&state->manager,0,index,0,status.generation,&window
+			)<0){
+				if(errno!=EAGAIN)return -1;
+				stale=true;
+				break;
+			}
+			/* Nothing comes up over a lock screen or a boot menu. */
+			if(wm_window_holds_screen(state,&window))return 0;
+			if(window.desktop_id!=focused->desktop_id||!window.title[0]||
+				!wm_shortcut_window(state,&window)||!wm_scene_task_window(state,&window))continue;
+			z=window.id==focused->id?INT32_MAX:window.z;
+			if(count==WM_SWITCH_CAPACITY){
+				if(depth[count-1U]>=z)continue;
+				count--;
+			}
+			for(at=count++;at&&depth[at-1U]<z;at--){
+				depth[at]=depth[at-1U];
+				state->switch_refs[at]=state->switch_refs[at-1U];
+			}
+			depth[at]=z;
+			state->switch_refs[at]=(wm_window_ref){window.id,window.birth};
+		}
+		if(stale)continue;
+		state->switch_count=count;
+		state->switch_at=0;
+		return 0;
+	}
+	errno=EAGAIN;
+	return -1;
+}
+
+/*
+ * Goes to the application used before this one, and with each Tab while Alt is held to the one
+ * before that. What cannot be brought up now stays where it is; the shell follows as it does a
+ * swipe along the bottom.
+ */
+static void wm_switch_application(wm_state*state,uint32_t focused){
+	gui_window_manager_window window;
+	/* The shell has the key itself while it is in front. */
+	if(wm_manager_query_ref(state,(wm_window_ref){focused,0},&window)<0||
+		!wm_shortcut_window(state,&window))return;
+	if(!state->switch_count&&wm_switch_list(state,&window)<0)return;
+	for(size_t step=1;step<state->switch_count;step++){
+		size_t at=(state->switch_at+step)%state->switch_count;
+		wm_window_ref ref=state->switch_refs[at];
+		wm_manager_scope saved;
+		if(wm_manager_query_ref(state,ref,&window)==0){
+			saved=wm_manager_scope_begin_ref(state,ref);
+			if(wm_manager_scope_end(state,saved,wm_bring_window(state,window,true))==0){
+				state->switch_at=at;
+				wm_navigation_publish(state,WM_NAV_ACTION_QUICK,ref.id);
+				state->changes|=WM_CHANGE_WINDOWS;
+				return;
+			}
+		}
+		if(!wm_target_gone(errno))return;
+	}
+}
+
+static void wm_close_application(wm_state*state,uint32_t focused){
+	gui_window_manager_window window;
+	wm_manager_scope saved;
+	if(wm_manager_query_ref(state,(wm_window_ref){focused,0},&window)<0||
+		!wm_shortcut_window(state,&window))return;
+	saved=wm_manager_scope_begin_ref(state,(wm_window_ref){window.id,window.birth});
+	(void)wm_manager_scope_end(state,saved,wm_manager_close(state,window.id,true));
+}
+
+int32_t wm_on_activate(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
+	wm_state*state=userdata;
+	gui_window_manager_window window;
+	bool shell=wm_trust_shell(state,message);
+	uint32_t id;
+	(void)bus;
+	if(wm_bus_window(message,&id)<0)return wm_bus_error(call,errno);
+	if(wm_authorize_window_control(state,message,id)<0)
+		return wm_bus_error(call,errno);
+	if(wm_system_request_locked(state,id))return wm_bus_error(call,EBUSY);
+	if(!wm_kiosk_allows_window(state,id))return wm_bus_error(call,EPERM);
+	if(wm_user_target(state,message,id,shell,&window)<0)return wm_bus_error(call,errno);
+	if(!shell&&!wm_owned_foreground(state,message,&window))return wm_bus_error(call,EPERM);
+	/* The shell's choice of a window is the user's. */
+	return wm_bring_window(state,window,shell)<0?wm_bus_error(call,errno):0;
 }
 
 static int32_t wm_close_window(wm_state*state,ipcbus_call*call,const ipcbus_message*message,bool ask){
