@@ -209,7 +209,8 @@ int task_exec_unshare(task*t){
  * address space with threads that go on running the old one.
  */
 static bool shares_state_locked(task*t){
-	signal_handlers*handlers=t->signals?signal_state_handlers_get(t->signals):NULL;
+	/* Only compared, so no reference: a listed task keeps its signal state, and t its table. */
+	signal_handlers*handlers=t->signals?__atomic_load_n(&t->signals->handlers,__ATOMIC_ACQUIRE):NULL;
 	bool shared=false;
 	list*l;
 	/*
@@ -220,11 +221,9 @@ static bool shares_state_locked(task*t){
 	if((l=list_first(sched_tasks)))do{
 		container_val(o,l,task,all);
 		if(o==t||o->state==TASK_ZOMBIE||o->state==TASK_DEAD)continue;
-		signal_handlers*other=o->signals?signal_state_handlers_get(o->signals):NULL;
+		signal_handlers*other=o->signals?__atomic_load_n(&o->signals->handlers,__ATOMIC_ACQUIRE):NULL;
 		if(o->tgid==t->tgid||(t->fs&&o->fs==t->fs)||(t->files&&o->files==t->files)||(handlers&&other==handlers))shared=true;
-		if(other)signal_state_handlers_put(other);
 	}while(!shared&&(l=list_next(l)));
-	if(handlers)signal_state_handlers_put(handlers);
 	return shared;
 }
 

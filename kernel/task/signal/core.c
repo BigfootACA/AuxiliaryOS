@@ -21,6 +21,7 @@
 #include<kernel/ns/capable.h>
 #include<kernel/task/perm.h>
 
+/* Interrupts off: the timer's wants sched_lock, whose holder may want this one. */
 static spinlock signal_handlers_ref_lock=spinlock_initiator;
 
 #ifdef CONFIG_SCHED_SELFTEST
@@ -92,21 +93,23 @@ static signal_handlers*signal_handlers_new(void){
 
 static void signal_handlers_unref(signal_handlers*h){
 	bool release=false;
+	uintn_t flags;
 	if(unlikely(!h))return;
-	spinlock_lock(&signal_handlers_ref_lock);
+	flags=spinlock_lock_irqsave(&signal_handlers_ref_lock);
 	if(likely(h->refs>0))release=--h->refs==0;
-	spinlock_unlock(&signal_handlers_ref_lock);
+	spinlock_unlock_irqrestore(&signal_handlers_ref_lock,flags);
 	if(release)free(h);
 }
 
 signal_handlers*signal_state_handlers_get(signal_state*s){
 	signal_handlers*h;
+	uintn_t flags;
 	if(unlikely(!s))return NULL;
-	spinlock_lock(&signal_handlers_ref_lock);
+	flags=spinlock_lock_irqsave(&signal_handlers_ref_lock);
 	h=s->handlers;
 	if(likely(h&&h->refs>0))h->refs++;
 	else h=NULL;
-	spinlock_unlock(&signal_handlers_ref_lock);
+	spinlock_unlock_irqrestore(&signal_handlers_ref_lock,flags);
 	return h;
 }
 
@@ -158,9 +161,9 @@ bool signal_child_stops_wanted(task*t){
 
 static bool signal_handlers_current(signal_state*s,signal_handlers*h){
 	bool current;
-	spinlock_lock(&signal_handlers_ref_lock);
+	uintn_t flags=spinlock_lock_irqsave(&signal_handlers_ref_lock);
 	current=s->handlers==h;
-	spinlock_unlock(&signal_handlers_ref_lock);
+	spinlock_unlock_irqrestore(&signal_handlers_ref_lock,flags);
 	return current;
 }
 
@@ -245,13 +248,14 @@ int signal_state_handlers_prepare(signal_state*s,signal_handlers**out){
 
 void signal_state_handlers_install(signal_state*s,signal_handlers*prepared){
 	signal_handlers*old;
+	uintn_t flags;
 	if(unlikely(!s||!prepared))return;
 	old=__atomic_load_n(&s->handlers,__ATOMIC_ACQUIRE);
 	spinlock_lock(&old->lock);
 	memcpy(prepared->action,old->action,sizeof(prepared->action));
-	spinlock_lock(&signal_handlers_ref_lock);
+	flags=spinlock_lock_irqsave(&signal_handlers_ref_lock);
 	__atomic_store_n(&s->handlers,prepared,__ATOMIC_RELEASE);
-	spinlock_unlock(&signal_handlers_ref_lock);
+	spinlock_unlock_irqrestore(&signal_handlers_ref_lock,flags);
 	spinlock_unlock(&old->lock);
 	signal_handlers_unref(old);
 }
