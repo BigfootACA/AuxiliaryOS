@@ -337,7 +337,7 @@ KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES gui-window-client gui-app-host ff-stopped-dr
 anr-ui-progress efi-nv-smp1 efi-el1-vhe-smp4"
 KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES fat-crash-matrix"
 KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES system-monitor window-latency window-seat-ime"
-KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES window-safe-area-smp4"
+KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES window-safe-area-smp4 window-caps-smp2 window-caps-smp4"
 KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES s2idle-pmic-rtc s2idle-ipcbus-rtc"
 KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES efi-runtime"
 KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES desktop-shell-input"
@@ -849,7 +849,7 @@ group_runs_case(){
 		all-smp1)group_selected drivers;;
 		video-memory|video-logqr)group_matches_case video;;
 		bootlogo-handoff)group_matches_case bootlogo;;
-		window-manager|window-caps|window-seat-ime)group_matches_case window;;
+		window-manager|window-caps|window-caps-smp2|window-caps-smp4|window-seat-ime)group_matches_case window;;
 		ff-tablet-split)group_matches_case window;return;;
 		ff-handheld-smoke)group_matches_case ff-handheld;;
 		all-smp1)group_matches_case boot;;
@@ -1567,7 +1567,7 @@ run_case(){
 		desktop-shell|terminal|desktop-shell-backoff|desktop-shell-taskbar|\
 		desktop-shell-network|desktop-shell-wallpaper|desktop-shell-principal)memory=384;;
 		gui-lvgl|gui-lvgl-eink|gui-app-host|gui-cutout-window|gui-gfx2d|gui-app-bar|\
-		window-manager|window-caps|window-latency)memory=512;;
+		window-manager|window-caps*|window-latency)memory=512;;
 		dropbox)memory=1024;;
 		vfs-parity)memory=512;;
 		charger-mode-policy|fuse|portal)memory=384;;
@@ -6867,9 +6867,19 @@ expect_in "window-ime-target" "$LOGDIR/window-ime-target.log" \
 
 run_case "window-caps" 1 yes \
 	"loglevel=6 driver_selftest=window-lifecycle kernel_only_test"
+run_case "window-caps-smp2" 2 yes \
+	"loglevel=6 driver_selftest=window-lifecycle kernel_only_test"
+run_case "window-caps-smp4" 4 yes \
+	"loglevel=6 driver_selftest=window-lifecycle kernel_only_test"
 expect_in "window-caps" "$LOGDIR/window-caps.log" \
 	'Window lifecycle self test done: [1-9][0-9]* passed, 0 failed' \
 	"window lifecycle summary covers the Caps memory checks"
+expect_in "window-caps-smp2" "$LOGDIR/window-caps-smp2.log" \
+	'Window lifecycle self test done: [1-9][0-9]* passed, 0 failed' \
+	"window lifecycle checks pass on two CPUs"
+expect_in "window-caps-smp4" "$LOGDIR/window-caps-smp4.log" \
+	'Window lifecycle self test done: [1-9][0-9]* passed, 0 failed' \
+	"window lifecycle checks pass on four CPUs"
 
 run_case "window-seat-ime" 1 yes \
 	"loglevel=6 driver_selftest=window-seat-ime kernel_only_test"
