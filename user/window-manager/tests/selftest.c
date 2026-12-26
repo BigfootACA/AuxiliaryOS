@@ -2737,7 +2737,7 @@ static void test_deferred_frame_activation(void){
 		"a modal cancels a pending activation without stealing focus");
 	state.modal_id=0;mock.stale_action_id=0;
 	mock.transient_action=WM_TEST_CLOSE;
-	mock.transient_failures=1000;mock.transient_error=EBUSY;
+	mock.transient_failures=3;mock.transient_error=EAGAIN;
 	const struct window_event keys[]={
 		{.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_KEYBOARD_KEY,.window_id=11,
 			.flags=WINDOW_EVENT_GLOBAL|WINDOW_EVENT_HAS_TARGET,
@@ -2746,6 +2746,12 @@ static void test_deferred_frame_activation(void){
 			.flags=WINDOW_EVENT_GLOBAL|WINDOW_EVENT_HAS_TARGET,
 			.input={.input_code=KEY_Q,.input_value=1}},
 	};
+	mock.count=0;
+	window_fake_events(mock.output,keys,2);
+	check(wm_state_step(&state,0)==0&&!mock.transient_failures&&mock.count>=4&&
+		wm_mock_action(&mock,3,WM_TEST_CLOSE,11,0),
+		"a window busy with its input is asked again to close until it takes that");
+	mock.transient_failures=1000;mock.transient_error=EBUSY;
 	window_fake_events(mock.output,keys,2);
 	check(wm_state_step(&state,0)==0&&mock.transient_failures<1000,
 		"a shortcut the display refuses for now does not end the manager");

@@ -2396,6 +2396,22 @@ static void wm_close_clicked(lv_event_t*event){
 	(void)wm_frame_close(state,frame);
 }
 
+/*
+ * Closes a window, or asks it to. The display has no time for that while it
+ * tells the window of its input, such as the very key that is to close it.
+ */
+static int wm_manager_close(wm_state*state,uint32_t id,bool ask){
+	unsigned spins=0;
+	int r;
+	for(;;){
+		r=ask?gui_window_client_manager_request_close(&state->manager,id):
+			gui_window_client_manager_close_window(&state->manager,id);
+		if(!r||(errno!=EBUSY&&errno!=EAGAIN)||spins>=40U)return r;
+		wm_sleep_ms(1);
+		spins++;
+	}
+}
+
 static int wm_frame_close(wm_state*state,const wm_frame*frame){
 	uint32_t id=state->manager.manager_target_id;
 	uint64_t birth=state->manager.manager_target_birth;
@@ -2404,9 +2420,7 @@ static int wm_frame_close(wm_state*state,const wm_frame*frame){
 	state->manager.manager_target_id=frame->client_id;
 	state->manager.manager_target_birth=frame->client_birth;
 	/* Nobody would see the question of a window that is not on the screen. */
-	r=frame->visible&&!frame->minimized?
-		gui_window_client_manager_request_close(&state->manager,frame->client_id):
-		gui_window_client_manager_close_window(&state->manager,frame->client_id);
+	r=wm_manager_close(state,frame->client_id,frame->visible&&!frame->minimized);
 	state->manager.manager_target_id=id;
 	state->manager.manager_target_birth=birth;
 	return r;
@@ -5929,9 +5943,7 @@ static int32_t wm_close_window(wm_state*state,ipcbus_call*call,const ipcbus_mess
 	if(!wm_scene_task_window(state,&window))return wm_bus_error(call,EPERM);
 	if(state->kiosk.active)return wm_bus_error(call,EPERM);
 	if(!(window.flags&WINDOW_STATE_VISIBLE))ask=false;
-	if(wm_authorize_window_control(state,message,id)<0||
-		(ask?gui_window_client_manager_request_close(&state->manager,id):
-			gui_window_client_manager_close_window(&state->manager,id))<0)
+	if(wm_authorize_window_control(state,message,id)<0||wm_manager_close(state,id,ask)<0)
 		return wm_bus_error(call,errno);
 	return 0;
 }
