@@ -266,6 +266,8 @@ static void test_mobile_production_path(void){
 		"production app view follows an application started by something else, and Home leaves it");
 	check_named(!(failures&16384U),
 		"production app view follows an application started by something else after a launch that failed");
+	check_named(!(failures&32768U),
+		"production launch card waits for the next frame of an open application, and goes if it closes");
 }
 
 static void test_axis_navigation(void){

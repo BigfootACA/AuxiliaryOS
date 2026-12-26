@@ -1565,7 +1565,8 @@ static int wm_mock_hook(window_fake*fake,const char*method,ipcbus_view args,gui_
 		ipcbus_write_key(writer,"generation");ipcbus_write_int(writer,wm_test_generation);
 		ipcbus_write_key(writer,"capabilities");
 		ipcbus_write_int(writer,wm_test_capabilities[index]?:7);
-		ipcbus_write_key(writer,"frame");ipcbus_write_int(writer,1);
+		ipcbus_write_key(writer,"frame");ipcbus_write_int(writer,(int64_t)(window->frame?:1U));
+		if(window->activity)wm_test_put_int(writer,"activity",window->activity);
 		ipcbus_write_key(writer,"title");
 		ipcbus_write_string(writer,window->title[0]?window->title:"mock");
 		ipcbus_write_key(writer,"visible");ipcbus_write_bool(writer,(window->flags&WINDOW_STATE_VISIBLE)!=0);
@@ -7261,6 +7262,8 @@ static void test_system_windows(void){
 }
 
 typedef int32_t(*wm_test_handler)(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata);
+/* The birth the shell names with an application's window. */
+static uint64_t wm_test_call_birth;
 
 static int32_t wm_test_shell_call(wm_state*state,const ipcbus_message*shell,wm_test_handler handler,uint32_t id){
 	ipcbus_message message=*shell;
@@ -7271,6 +7274,7 @@ static int32_t wm_test_shell_call(wm_state*state,const ipcbus_message*shell,wm_t
 	ipcbus_writer_init(&args,NULL,0);
 	ipcbus_write_map_begin(&args);
 	wm_test_put_int(&args,"id",id);
+	if(wm_test_call_birth)wm_test_put_int(&args,"birth",(int64_t)wm_test_call_birth);
 	wm_test_put_int(&args,"top",0);
 	wm_test_put_int(&args,"bottom",0);
 	wm_test_put_int(&args,"generation",1);
@@ -7625,6 +7629,64 @@ static void wm_test_output_lock_leaves(
 	state->mobile_layout=mobile,state->running=running;
 }
 
+/* The width the shell's card has after so long, on its way from the icon to the output's. */
+static uint32_t wm_test_card_width(const wm_state*state,uint64_t elapsed_ms){
+	const struct wm_launch_origin*card=&state->transition.card;
+	return card->width+(state->output_width-card->width)*wm_launch_card_grown(elapsed_ms)/WM_LAUNCH_CARD_FULL;
+}
+
+/* An application that has to draw anew is awaited behind the shell's card, and comes in where that is. */
+static void wm_test_launch_card(
+	wm_state*state,wm_action_mock*mock,const ipcbus_message*shell,uint32_t client
+){
+	const gui_window_manager_window saved=wm_test_windows[0];
+	const bool mobile=state->mobile_layout,running=state->running;
+	const uint32_t count=wm_test_window_count;
+	const struct wm_window_transition*tr=&state->transition;
+	uint32_t before,most;
+	uint64_t until;
+	check(wm_launch_card_grown(0)==WM_LAUNCH_CARD_START&&
+		wm_launch_card_grown(WM_LAUNCH_CARD_MS)==WM_LAUNCH_CARD_FULL&&
+		wm_launch_card_grown(UINT64_MAX)==WM_LAUNCH_CARD_FULL,"the card grows from the icon to its full size");
+	state->mobile_layout=state->running=true;
+	wm_test_window_count=2;
+	wm_test_call_birth=saved.birth;
+	wm_test_windows[0].desktop_id=mock->active_desktop?:1U;
+	wm_test_windows[0].flags=WINDOW_STATE_OPAQUE;
+	wm_test_windows[0].activity=WINDOW_ACTIVITY_STOPPED;
+	wm_test_windows[0].frame=5;
+	state->launch_origin=(struct wm_launch_origin){
+		.valid=true,.cold=true,.x=100,.y=200,.width=60,.height=60,.stamp_ms=wm_now_ms()-40U,
+	};
+	check_named(wm_test_shell_call(state,shell,wm_on_activate,client)==0&&tr->active&&tr->waiting_first_frame&&
+		(wm_test_windows[0].flags&WINDOW_STATE_VISIBLE),"an open application that dropped its picture is awaited");
+	most=state->output_width*88U/100U;
+	check_named(tr->start_w>=wm_test_card_width(state,40)&&tr->start_w<most&&tr->start_x>0&&tr->start_x<100,
+		"it waits where the card is, not at its end");
+	before=tr->start_w;
+	state->transition.card.stamp_ms-=60U;
+	state->transition.next_frame_ms=0;
+	mock->count=0;
+	check_named(wm_state_step(state,0)==0&&tr->waiting_first_frame&&tr->start_w>before&&
+		tr->start_w>=wm_test_card_width(state,100)&&tr->last_w==tr->start_w&&
+		wm_mock_action_since(mock,0,WM_TEST_MOVE,client,0),"and goes along with the card");
+	state->transition.card.stamp_ms-=WM_LAUNCH_CARD_MS;
+	state->transition.next_frame_ms=0;
+	check_named(wm_state_step(state,0)==0&&tr->waiting_first_frame&&tr->start_w>before&&
+		tr->start_w<state->output_width,"a card that is there leaves the window some way to go");
+	wm_test_windows[0].frame=6;
+	state->transition.next_frame_ms=0;
+	state->changes=0;
+	check_named(wm_state_step(state,0)==0&&!tr->waiting_first_frame&&(state->changes&WM_CHANGE_WINDOWS),
+		"its next frame starts it, and the shell hears of it");
+	for(until=wm_now_ms()+2000U;tr->active&&wm_now_ms()<until;)if(wm_state_step(state,0)<0)break;
+	check_named(!tr->active,"and it arrives");
+	wm_test_call_birth=0;
+	wm_test_windows[0]=saved;
+	wm_test_window_count=count;
+	state->mobile_layout=mobile,state->running=running;
+}
+
 /* Whatever fails once the output is locked, it stays so until the shell tries again, or the user unlocks. */
 static void wm_test_output_lock_halfway(
 	wm_state*state,wm_action_mock*mock,const ipcbus_message*shell,uint32_t shell_id,uint32_t client,uint32_t lock
@@ -7929,6 +7991,7 @@ static void test_output_lock(void){
 	wm_test_output_lock_halfway(&state,&mock,&shell,shell_id,client,lock+1);
 	wm_test_output_lock_focus(&state,&shell,shell_id,client,lock+1);
 	wm_test_output_lock_leaves(&state,&mock,&shell,client,lock+1);
+	wm_test_launch_card(&state,&mock,&shell,client);
 	wm_test_window_fixture=false;
 	wm_configuration_test_clear(&state);
 	(void)ipcbus_destroy(state.bus);

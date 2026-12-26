@@ -323,6 +323,12 @@ typedef struct shell_state{
 	int32_t mobile_tasks_active_y;
 	uint32_t mobile_tasks_active_w;
 	uint32_t mobile_tasks_active_h;
+	/* The card whose picture comes after the others, with what it shows until then. */
+	lv_obj_t*late_preview_box;
+	const void*late_preview_shown;
+	struct wm_window_info late_preview_window;
+	uint32_t late_preview_width;
+	uint32_t late_preview_height;
 	bool mobile_home_enter_anim;
 	int32_t home_page_anim_dir;
 	bool home_drag_locked;
@@ -472,6 +478,10 @@ typedef struct shell_state{
 	char launch_application[WINDOW_APPLICATION_ID_MAX];
 	uint64_t launch_started_ms;
 	bool launch_waiting;
+	/* When it is an open window that comes back, that one, with the frame it had. */
+	uint32_t launch_window_id;
+	uint64_t launch_window_birth;
+	uint64_t launch_wait_frame;
 	bool launch_overlay_cleanup_pending;
 	uint64_t launch_overlay_cleanup_due_ms;
 	bool launch_measure_logged;
@@ -821,6 +831,7 @@ static void shell_enter_front_app(shell_state*state);
 static bool shell_refresh_tasks(shell_state*state);
 static void shell_check_idle_lock(shell_state*state,uint64_t ms);
 static bool shell_build_mobile_tasks(shell_state*state);
+static void shell_show_late_preview(shell_state*state);
 static uint32_t shell_taskbar_current_focus_id(
 	const shell_state*state,const struct wm_window_info*windows,size_t count
 );
@@ -4953,6 +4964,8 @@ static void shell_go_home_apply(shell_state*state,bool defer_present){
 	state->active_window_id=0;
 	state->active_window_birth=0;
 	state->active_title[0]=0;
+	/* An open window left before it was seen: there is nothing more to wait for. */
+	if(state->launch_window_id)state->launch_window_id=0,state->launch_waiting=false;
 	shell_close_shade_immediate(state);
 	shell_hide_launch_overlay(state);
 	if(from_app&&state->mobile_home_layer&&
@@ -5143,7 +5156,7 @@ static int shell_go_app(shell_state*state,uint32_t window_id,uint64_t birth,cons
 		return 0;
 	}
 	/* Paint solid status/nav bars once before zoom so shell stays quiet during transition. */
-	if(from_home&&window_id&&state->window&&shell_motion_enabled(state)){
+	if(from_home&&window_id&&!state->launch_waiting&&state->window&&shell_motion_enabled(state)){
 		state->recents_cleanup_due_ms=0;
 		state->mobile_app_bars_due_ms = 0;
 		shell_refresh_mobile_nav_opts(state, false);
@@ -5151,8 +5164,8 @@ static int shell_go_app(shell_state*state,uint32_t window_id,uint64_t birth,cons
 		state->wm_transition_quiet_until_ms = shell_now_ms() + 260U;
 		return 0;
 	}
-	/* Paint solid bars before cold launch overlay so they never race the zoom. */
-	if (from_home && !window_id && state->launch_waiting &&
+	/* Paint solid bars before the launch overlay so they never race the zoom. */
+	if (from_home && state->launch_waiting &&
 	    state->window && shell_motion_enabled(state)) {
 		state->recents_cleanup_due_ms = 0;
 		state->mobile_app_bars_due_ms = 0;
@@ -5169,16 +5182,16 @@ static int shell_go_app(shell_state*state,uint32_t window_id,uint64_t birth,cons
 	return 0;
 }
 
-/* An open window of program's application, found by the title it opens with; 0 for none. */
-static uint32_t shell_open_app_window(const char*program,char*title,size_t size,uint64_t*birth){
+/* An open window of program's application, found by the title it opens with. */
+static bool shell_open_app_window(const char*program,struct wm_window_info*window){
 	struct wm_window_info*windows=NULL;
 	const desktop_shell_launcher_app*app=NULL;
-	uint32_t found=0;
+	bool found=false;
 	size_t count=0;
 	uint32_t desktop=shell_active_desktop_id(&shell_main);
 	for(size_t index=0;index<shell_main.apps.count&&!app;index++)
 		if(!strcmp(shell_main.apps.items[index].program,program))app=&shell_main.apps.items[index];
-	if(!app||shell_list_windows(shell_main.wm_path,&windows,&count)<0)return 0;
+	if(!app||shell_list_windows(shell_main.wm_path,&windows,&count)<0)return false;
 	for(size_t index=0;index<count&&!found;index++){
 		const char*window_title=windows[index].title;
 		bool identity_match=app->id&&app->id[0]&&windows[index].application[0]&&
@@ -5188,12 +5201,91 @@ static uint32_t shell_open_app_window(const char*program,char*title,size_t size,
 		if(windows[index].desktop_id!=desktop||
 			(app->id&&app->id[0]&&windows[index].application[0]?
 				!identity_match:!title_match))continue;
-		found=windows[index].id;
-		*birth=windows[index].birth;
-		snprintf(title,size,"%s",window_title);
+		*window=windows[index];
+		found=true;
 	}
 	free(windows);
 	return found;
+}
+
+static void shell_send_launch_origin(shell_state*state,bool card){
+	if(state->launch_origin_valid)
+		(void)gui_wm_client_set_launch_origin(
+			state->wm_path,state->launch_origin_x,state->launch_origin_y,
+			state->launch_origin_w,state->launch_origin_h,card
+		);
+}
+
+/*
+ * Notes the launch and, on a phone, answers it on the screen: starting the
+ * program takes a while, and so does the window's first frame. An open window
+ * given is one that has to draw anew.
+ */
+static void shell_begin_launch(
+	shell_state*state,const char*program,const desktop_shell_launcher_app*app,
+	const struct wm_window_info*window
+){
+	state->launch_pid=0;
+	strncpy(state->launch_program,program,sizeof(state->launch_program)-1U);
+	state->launch_program[sizeof(state->launch_program)-1U]=0;
+	state->launch_application[0]=0;
+	if(app&&app->id){
+		strncpy(state->launch_application,app->id,sizeof(state->launch_application)-1U);
+		state->launch_application[sizeof(state->launch_application)-1U]=0;
+	}
+	state->launch_window_id=window?window->id:0;
+	state->launch_window_birth=window?window->birth:0;
+	state->launch_wait_frame=window?window->frame:0;
+	state->launch_started_ms=shell_now_ms();
+	state->launch_waiting=state->ui_mode==SHELL_MODE_MOBILE;
+	state->launch_measure_logged=false;
+	if(!state->launch_waiting)return;
+	if(app&&shell_go_app(
+		state,state->launch_window_id,state->launch_window_birth,
+		window&&window->title[0]?window->title:desktop_shell_launcher_app_title(app)
+	)<0)fprintf(stderr,"desktop-shell: mobile history: %s\n",strerror(errno));
+	(void)shell_present_blit(state->window);
+	shell_send_launch_origin(state,true);
+	state->launch_origin_valid=false;
+	/* The search that found it is done with the keyboard; an app that types asks again. */
+	if(!window)(void)gui_wm_client_ime_hide(state->wm_path,0);
+}
+
+static void shell_launch_failed(shell_state*state){
+	int saved=errno;
+	shell_abort_launch(state,"could not be started");
+	state->launch_pid=0;
+	state->launch_application[0]=0;
+	errno=saved;
+}
+
+/* Whether program's open window came to the front, so that nothing has to be started. */
+static bool shell_bring_back(const char*program){
+	struct wm_window_info window;
+	const desktop_shell_launcher_app*app=NULL;
+	bool card;
+	if(!shell_open_app_window(program,&window))return false;
+	card=shell_main.ui_mode==SHELL_MODE_MOBILE&&!shell_main.watch_mode&&
+		shell_main.mobile_view==SHELL_MOBILE_HOME&&shell_motion_enabled(&shell_main)&&
+		shell_main.launch_origin_valid&&(window.flags&WM_WINDOW_FLAG_STOPPED);
+	if(!card){
+		shell_send_launch_origin(&shell_main,false);
+		shell_main.launch_origin_valid=false;
+		if(shell_activate_task_id(window.id,window.birth,window.title)==0)return true;
+	}else{
+		for(size_t index=0;index<shell_main.apps.count&&!app;index++)
+			if(!strcmp(shell_main.apps.items[index].program,program))app=&shell_main.apps.items[index];
+		shell_begin_launch(&shell_main,program,app,&window);
+		if(gui_wm_client_activate(shell_main.wm_path,window.id,window.birth)==0){
+			(void)desktop_shell_mobile_mru_note(&shell_main.mobile_mru,window.id,window.birth);
+			return true;
+		}
+		shell_main.active_window_id=0;
+		shell_main.active_window_birth=0;
+		shell_launch_failed(&shell_main);
+	}
+	fprintf(stderr,"desktop-shell: bring back %s: %s\n",program,strerror(errno));
+	return false;
 }
 
 bool desktop_shell_launch_window_matches(
@@ -5522,10 +5614,7 @@ static void shell_start_app_mode(const char*program,bool fullscreen){
 	uint64_t scope=0;
 	int ready[2];
 	bool app_e2e=false;
-	char title[WINDOW_TITLE_MAX];
 	const desktop_shell_launcher_app*app=NULL;
-	uint32_t open;
-	uint64_t birth;
 	int status;
 	#if defined(AUXILIARYOS_APP_E2E_TEST)
 	app_e2e=shell_main.app_e2e;
@@ -5542,19 +5631,7 @@ static void shell_start_app_mode(const char*program,bool fullscreen){
 			break;
 	}
 	/* A phone keeps one of each: an application already open comes back to the front. */
-	if(!fullscreen&&shell_main.ui_mode==SHELL_MODE_MOBILE&&
-		(open=shell_open_app_window(program,title,sizeof(title),&birth))){
-		if(shell_main.launch_origin_valid){
-			(void)gui_wm_client_set_launch_origin(
-				shell_main.wm_path,shell_main.launch_origin_x,
-				shell_main.launch_origin_y,shell_main.launch_origin_w,
-				shell_main.launch_origin_h,false
-			);
-			shell_main.launch_origin_valid=false;
-		}
-		if(shell_activate_task_id(open,birth,title)==0)return;
-		fprintf(stderr,"desktop-shell: bring back %s: %s\n",program,strerror(errno));
-	}
+	if(!fullscreen&&shell_main.ui_mode==SHELL_MODE_MOBILE&&shell_bring_back(program))return;
 	if(shell_is_emulated_input(program)
 #if defined(AUXILIARYOS_APP_E2E_TEST)
 		&&!shell_main.app_e2e
@@ -5580,8 +5657,10 @@ static void shell_start_app_mode(const char*program,bool fullscreen){
 		shell_chrome_dirty=true;
 		return;
 	}
+	if(!app_e2e)shell_begin_launch(&shell_main,program,app,NULL);
 	if(!app_e2e&&shell_app_scope_create(&shell_main,&scope)<0){
 		fprintf(stderr,"desktop-shell: app scope %s: %s\n",program,strerror(errno));
+		shell_launch_failed(&shell_main);
 		return;
 	}
 	if(!app_e2e&&pipe2(ready,O_CLOEXEC)<0){
@@ -5589,6 +5668,7 @@ static void shell_start_app_mode(const char*program,bool fullscreen){
 		shell_app_scope_abort(&shell_main,scope);
 		fprintf(stderr,"desktop-shell: launch %s: %s\n",program,strerror(saved));
 		errno=saved;
+		shell_launch_failed(&shell_main);
 		return;
 	}
 	child=fork();
@@ -5599,6 +5679,7 @@ static void shell_start_app_mode(const char*program,bool fullscreen){
 		shell_app_scope_abort(&shell_main,scope);
 		fprintf(stderr,"desktop-shell: launch %s: %s\n",program,strerror(saved));
 		errno=saved;
+		if(!app_e2e)shell_launch_failed(&shell_main);
 		return;
 	}
 	if(child==0){
@@ -5671,6 +5752,7 @@ static void shell_start_app_mode(const char*program,bool fullscreen){
 		shell_app_scope_abort(&shell_main,scope);
 		fprintf(stderr,"desktop-shell: app scope %s: %s\n",program,strerror(saved));
 		errno=saved;
+		shell_launch_failed(&shell_main);
 		return;
 	}
 	close(ready[0]);
@@ -5681,6 +5763,7 @@ static void shell_start_app_mode(const char*program,bool fullscreen){
 		shell_app_scope_abort(&shell_main,scope);
 		fprintf(stderr,"desktop-shell: app scope %s: %s\n",program,strerror(saved));
 		errno=saved;
+		shell_launch_failed(&shell_main);
 		return;
 	}
 	while(setpgid(child,child)<0){
@@ -5691,38 +5774,10 @@ static void shell_start_app_mode(const char*program,bool fullscreen){
 	}
 	fprintf(stdout,"desktop-shell: launch %s pid %d\n",program,(int)child);
 	shell_main.launch_pid=child;
-	strncpy(shell_main.launch_program,program,sizeof(shell_main.launch_program)-1);
-	shell_main.launch_program[sizeof(shell_main.launch_program)-1]=0;
-	shell_main.launch_application[0]=0;
-	if(app&&app->id&&app->id[0]){
-		strncpy(shell_main.launch_application,app->id,
-			sizeof(shell_main.launch_application)-1U);
-		shell_main.launch_application[sizeof(shell_main.launch_application)-1U]=0;
-	}
-	shell_main.launch_started_ms=shell_now_ms();
-	shell_main.launch_waiting=shell_main.ui_mode==SHELL_MODE_MOBILE;
-	shell_main.launch_measure_logged=false;
 	desktop_shell_taskbar_launch_add(
 		&shell_main.taskbar_launches,program,child,
 		shell_now_ms()+SHELL_TASKBAR_PENDING_TIMEOUT_MS
 	);
-	if(shell_main.ui_mode==SHELL_MODE_MOBILE){
-		if(shell_main.launch_origin_valid)
-			(void)gui_wm_client_set_launch_origin(
-				shell_main.wm_path,shell_main.launch_origin_x,
-				shell_main.launch_origin_y,shell_main.launch_origin_w,
-				shell_main.launch_origin_h,true
-			);
-		/* The search that found it is done with the keyboard; an app that types asks again. */
-		(void)gui_wm_client_ime_hide(shell_main.wm_path,0);
-		for(size_t index=0;index<shell_main.apps.count;index++)
-			if(!strcmp(shell_main.apps.items[index].program,program)){
-			if(shell_go_app(&shell_main,0,0,desktop_shell_launcher_app_title(&shell_main.apps.items[index]))<0)
-					fprintf(stderr,"desktop-shell: mobile history: %s\n",strerror(errno));
-				break;
-			}
-		shell_main.launch_origin_valid = false;
-	}
 	if(shell_main.ui_mode!=SHELL_MODE_MOBILE&&
 		(shell_main.launcher_open||(shell_launcher_want_valid&&shell_launcher_want))){
 		shell_launcher_want=false;
@@ -5737,10 +5792,8 @@ static bool shell_app_is_package(const desktop_shell_launcher_app*app){
 }
 
 static void shell_start_app(const char*program){
-	char title[WINDOW_TITLE_MAX],display[16];
+	char display[16];
 	const desktop_shell_launcher_app*app=NULL;
-	uint32_t open;
-	uint64_t birth;
 	int length;
 	if(!program)return;
 	if(shell_kiosk_set(&shell_main)&&!shell_main.kiosk_starting){
@@ -5756,37 +5809,21 @@ static void shell_start_app(const char*program){
 		shell_start_app_mode(program,false);
 		return;
 	}
-	if(shell_main.ui_mode==SHELL_MODE_MOBILE&&
-		(open=shell_open_app_window(program,title,sizeof(title),&birth))){
-		if(shell_activate_task_id(open,birth,title)==0)return;
-		fprintf(stderr,"desktop-shell: bring back %s: %s\n",program,strerror(errno));
-	}
+	if(shell_main.ui_mode==SHELL_MODE_MOBILE&&shell_bring_back(program))return;
 	if(!app||!app->id||!gui_app_registry_id_valid(app->id)){
 		errno=EACCES;
 		fprintf(stderr,"desktop-shell: launch %s: %s\n",program,strerror(errno));
 		return;
 	}
+	shell_begin_launch(&shell_main,program,app,NULL);
 	length=snprintf(display,sizeof(display),"%u",shell_main.output);
 	if(length<0||(size_t)length>=sizeof(display)||
 		gui_session_launch_app(display,app->id)<0){
 		fprintf(stderr,"desktop-shell: launch %s: %s\n",program,strerror(errno));
+		shell_launch_failed(&shell_main);
 		return;
 	}
 	fprintf(stdout,"desktop-shell: launch %s through desktop-session\n",program);
-	shell_main.launch_pid=0;
-	strncpy(shell_main.launch_program,program,sizeof(shell_main.launch_program)-1U);
-	shell_main.launch_program[sizeof(shell_main.launch_program)-1U]=0;
-	strncpy(shell_main.launch_application,app->id,
-		sizeof(shell_main.launch_application)-1U);
-	shell_main.launch_application[sizeof(shell_main.launch_application)-1U]=0;
-	shell_main.launch_started_ms=shell_now_ms();
-	shell_main.launch_waiting=shell_main.ui_mode==SHELL_MODE_MOBILE;
-	shell_main.launch_measure_logged=false;
-	if(shell_main.ui_mode==SHELL_MODE_MOBILE){
-		(void)gui_wm_client_ime_hide(shell_main.wm_path,0);
-		if(shell_go_app(&shell_main,0,0,desktop_shell_launcher_app_title(app))<0)
-			fprintf(stderr,"desktop-shell: mobile history: %s\n",strerror(errno));
-	}
 	if(shell_main.ui_mode!=SHELL_MODE_MOBILE&&
 		(shell_main.launcher_open||(shell_launcher_want_valid&&shell_launcher_want))){
 		shell_launcher_want=false;
@@ -6008,12 +6045,7 @@ static void shell_launch(lv_event_t*event){
 }
 
 static void shell_launch_taskbar_app(const char*program){
-	char title[WINDOW_TITLE_MAX];
-	uint32_t open;
-	uint64_t birth;
-	if(!program)return;
-	open=shell_open_app_window(program,title,sizeof(title),&birth);
-	if(open&&shell_activate_task_id(open,birth,title)==0)return;
+	if(!program||shell_bring_back(program))return;
 	if(desktop_shell_taskbar_launch_pending(
 		&shell_main.taskbar_launches,program,shell_now_ms()))return;
 	shell_start_app(program);
@@ -7335,6 +7367,40 @@ out:
 	return good;
 }
 
+/* An open application that has to draw anew is there with its next frame, and not at all once it closed. */
+static bool shell_mobile_test_awaits_frame(void){
+	static const char path[]="/desktop/test/awaited-frame";
+	static shell_state state={
+		.wm_path=path,.ui_mode=SHELL_MODE_MOBILE,.mobile_view=SHELL_MOBILE_HOME,
+		.launch_program="/bin/awaited",.launch_waiting=true,
+		.launch_window_id=2,.launch_window_birth=4,.launch_wait_frame=1,
+	};
+	ipcbus_writer writer;
+	int bus,scene;
+	bool good=false;
+	if((bus=ipcbus_create())<0)return false;
+	shell_mobile_test_scene(&writer);
+	scene=ipcbus_create_property_writer(bus,path,"Scene",IPCBUS_PROP_READONLY,&writer,NULL,NULL);
+	ipcbus_writer_fini(&writer);
+	if(scene<0||shell_go_app(&state,2,4,NULL)<0)goto out;
+	(void)shell_refresh_tasks(&state);
+	if(!state.launch_waiting)goto out;
+	state.launch_wait_frame=0;
+	(void)shell_refresh_tasks(&state);
+	if(state.launch_waiting||state.launch_window_id||state.active_window_id!=2||
+		state.mobile_view!=SHELL_MOBILE_APP)goto out;
+	if(!(state.mobile_home_layer=lv_obj_create(NULL)))goto out;
+	state.launch_waiting=true;
+	state.launch_window_id=state.active_window_id=3;
+	(void)shell_refresh_tasks(&state);
+	good=!state.launch_waiting&&!state.launch_window_id&&state.mobile_view==SHELL_MOBILE_HOME;
+	lv_obj_delete(state.mobile_home_layer);
+	state.mobile_home_layer=NULL;
+out:
+	(void)ipcbus_destroy(bus);
+	return good;
+}
+
 unsigned desktop_shell_mobile_production_selftest(void){
 	lv_display_t*display;
 	lv_obj_t*screen,*workspace,*grid,*content,*extent,*card,*second,*empty;
@@ -7454,6 +7520,7 @@ unsigned desktop_shell_mobile_production_selftest(void){
 	if(!shell_mobile_test_follows_quick_switch())failures|=512U;
 	if(!shell_mobile_test_enters_foreign_app())failures|=8192U;
 	if(!shell_mobile_test_follows_after_abort())failures|=16384U;
+	if(!shell_mobile_test_awaits_frame())failures|=32768U;
 	{
 		static const struct wm_window_info untitled={
 			.id=2,.birth=4,.flags=WINDOW_STATE_VISIBLE|WINDOW_STATE_FOCUSED,
@@ -7702,6 +7769,7 @@ static void shell_nav_tasks(lv_event_t*event){
 	}else if(gui_wm_client_show_desktop(shell_main.wm_path)<0){
 		fprintf(stderr,"desktop-shell: show task switcher: %s\n",strerror(errno));
 	}
+	shell_show_late_preview(&shell_main);
 }
 
 static void shell_search_changed(lv_event_t*event){
@@ -10911,6 +10979,7 @@ static void shell_clear_mobile_tasks_layer(shell_state*state){
 		lv_obj_delete(state->mobile_tasks_layer);
 		state->mobile_tasks_layer=NULL;
 	}
+	state->late_preview_box=NULL;
 	state->mobile_tasks_signature_valid=false;
 	state->mobile_task_grid=NULL;
 	state->mobile_task_content=NULL;
@@ -11497,6 +11566,47 @@ static const char *shell_task_program_name(
 	return window->application[0] ? window->application : window->title;
 }
 
+static desktop_shell_task_preview*shell_get_task_preview(
+	shell_state*state,const struct wm_window_info*window,uint32_t width,uint32_t height,
+	desktop_shell_task_preview_fetch fetch
+){
+	desktop_shell_task_preview*preview=desktop_shell_task_preview_cache_get(
+		&state->task_previews,window,width,height,fetch,state
+	);
+	if(!preview&&desktop_shell_task_preview_failed(&state->task_previews,errno))
+		fprintf(stderr,"desktop-shell: warning: preview of window %u (%ux%u): %s\n",
+			window->id,window->width,window->height,strerror(errno));
+	return preview;
+}
+
+/* Leaves the picture there may be from before in place. */
+static int shell_defer_task_preview(
+	void*opaque,uint32_t id,uint64_t birth,uint32_t width,uint32_t height,
+	void*pixels,size_t capacity,struct wm_snapshot_info*result
+){
+	(void)opaque,(void)id,(void)birth,(void)width,(void)height,(void)pixels,(void)capacity,(void)result;
+	errno=EBUSY;
+	return -1;
+}
+
+/* Puts the picture of the application just left into its card, before it lands on it. */
+static void shell_show_late_preview(shell_state*state){
+	desktop_shell_task_preview*preview;
+	lv_obj_t*box=state->late_preview_box;
+	state->late_preview_box=NULL;
+	if(!box)return;
+	preview=shell_get_task_preview(
+		state,&state->late_preview_window,state->late_preview_width,
+		state->late_preview_height,shell_fetch_task_preview
+	);
+	if(!preview||preview->pixels==state->late_preview_shown)return;
+	lv_obj_clean(box);
+	(void)shell_create_task_preview_image(
+		box,preview,state->late_preview_width,state->late_preview_height
+	);
+	(void)shell_present_blit(state->window);
+}
+
 static bool shell_build_mobile_tasks(shell_state*state){
 	struct wm_window_info*windows=NULL;
 	size_t count=0;
@@ -11675,14 +11785,20 @@ static bool shell_build_mobile_tasks(shell_state*state){
 		if(!shell_test_skip_task_previews)
 		#endif
 		{
-		preview=
-			desktop_shell_task_preview_cache_get(
-				&state->task_previews,&windows[index],preview_w,preview_h,
-				shell_fetch_task_preview,state
-			);
-		if(!preview&&desktop_shell_task_preview_failed(&state->task_previews,errno))
-			fprintf(stderr,"desktop-shell: warning: preview of window %u (%ux%u): %s\n",
-				windows[index].id,windows[index].width,windows[index].height,strerror(errno));
+		/* The application still covers its card: its picture comes once it is on its way there. */
+		bool later=animate&&from_app&&windows[index].id==state->recents_origin_window_id&&
+			windows[index].birth==state->recents_origin_window_birth;
+		preview=shell_get_task_preview(
+			state,&windows[index],preview_w,preview_h,
+			later?shell_defer_task_preview:shell_fetch_task_preview
+		);
+		if(later){
+			state->late_preview_box=preview_box;
+			state->late_preview_window=windows[index];
+			state->late_preview_width=preview_w;
+			state->late_preview_height=preview_h;
+			state->late_preview_shown=preview?preview->pixels:NULL;
+		}
 		}
 		lv_obj_set_size(task_row,last_w,LV_SIZE_CONTENT);
 		lv_obj_set_style_bg_opa(task_row,LV_OPA_TRANSP,0);
@@ -11945,6 +12061,7 @@ static void shell_hide_launch_overlay(shell_state*state){
 static void shell_abort_launch(shell_state*state,const char*reason){
 	if(!state||!state->launch_waiting)return;
 	state->launch_waiting=false;
+	state->launch_window_id=0;
 	state->launch_measure_logged=true;
 	shell_hide_launch_overlay(state);
 	fprintf(stderr,"desktop-shell: app launch %s %s\n",
@@ -11957,6 +12074,28 @@ static void shell_abort_launch(shell_state*state,const char*reason){
 		state->mobile_foreground_app=false;
 		shell_go_home(state);
 	}
+}
+
+/* Whether window is the one the launch waits for, with something to be seen in it. */
+static bool shell_launch_window_ready(const shell_state*state,const struct wm_window_info*window){
+	if(!(window->flags&WINDOW_STATE_VISIBLE)||!window->frame)return false;
+	if(state->launch_window_id)
+		return window->id==state->launch_window_id&&window->birth==state->launch_window_birth&&
+			window->frame>state->launch_wait_frame;
+	return desktop_shell_launch_window_matches(
+		window->application,window->owner_pid,state->launch_application,state->launch_pid
+	);
+}
+
+/* The window that was to come back closed instead. */
+static bool shell_launch_window_gone(
+	const shell_state*state,const struct wm_window_info*windows,size_t count
+){
+	if(!state->launch_waiting||!state->launch_window_id)return false;
+	for(size_t index=0;index<count;index++)
+		if(windows[index].id==state->launch_window_id&&
+			windows[index].birth==state->launch_window_birth)return false;
+	return true;
 }
 
 static void shell_anim_launch_expand(void*object,int32_t value){
@@ -12034,7 +12173,7 @@ static void shell_show_launch_overlay(shell_state*state){
 	ws_h=(int32_t)(state->height>state->status_h+state->nav_h?
 		state->height-state->status_h-state->nav_h:state->height);
 	if(from_icon){
-		shell_anim_launch_expand(state->launch_overlay,160);
+		shell_anim_launch_expand(state->launch_overlay,WM_LAUNCH_CARD_START);
 	}else{
 		lv_obj_set_size(state->launch_overlay,ws_w,ws_h);
 		lv_obj_set_pos(state->launch_overlay,0,0);
@@ -12066,8 +12205,9 @@ static void shell_show_launch_overlay(shell_state*state){
 		lv_anim_init(&anim);
 		lv_anim_set_var(&anim,state->launch_overlay);
 		lv_anim_set_exec_cb(&anim,shell_anim_launch_expand);
-		lv_anim_set_values(&anim,160,1024);
-		lv_anim_set_duration(&anim, 320U);
+		lv_anim_set_values(&anim,WM_LAUNCH_CARD_START,WM_LAUNCH_CARD_FULL);
+		lv_anim_set_duration(&anim,WM_LAUNCH_CARD_MS);
+		/* As wm_launch_card_grown() has it: the window comes in where this is. */
 		lv_anim_set_path_cb(&anim, shell_anim_path_quad_out);
 		lv_anim_start(&anim);
 	}else{
@@ -12561,16 +12701,19 @@ static bool shell_refresh_tasks(shell_state*state){
 	if(state->ui_mode==SHELL_MODE_DESKTOP&&shell_sync_desktops(state)<0)
 		return false;
 	if(shell_list_windows(state->wm_path,&windows,&count)<0)return false;
+	if(shell_launch_window_gone(state,windows,count)){
+		free(windows);
+		state->active_window_id=0;
+		state->active_window_birth=0;
+		shell_abort_launch(state,"closed before it was seen");
+		return true;
+	}
 	if(state->launch_waiting&&
-		(state->launch_application[0]||state->launch_pid)){
+		(state->launch_window_id||state->launch_application[0]||state->launch_pid)){
 		for(size_t index=0;index<count;index++){
 			const struct wm_window_info*window=&windows[index];
-			if (!desktop_shell_launch_window_matches(
-				window->application, window->owner_pid,
-				state->launch_application, state->launch_pid) ||
-			    !(window->flags & WINDOW_STATE_VISIBLE) ||
-			    !window->frame)
-				continue;
+			if(!shell_launch_window_ready(state,window))continue;
+			state->launch_window_id=0;
 			state->active_window_id=window->id;
 			state->active_window_birth=window->birth;
 			if(window->title[0]){
@@ -15062,9 +15205,9 @@ static int shell_run_launcher_exercise(shell_state*state){
 	static const uint16_t search_keys[]={
 		KEY_S,KEY_E,KEY_T,KEY_T,KEY_I,KEY_N,KEY_G,KEY_S,
 	};
-	char title[WINDOW_TITLE_MAX];
-	uint64_t now,birth;
-	uint32_t opened=0;
+	struct wm_window_info window;
+	uint64_t now;
+	bool opened=false;
 	size_t dock_count,grid_count,expected_page,row_start,row_target,page_capacity;
 	if(!state||state->ui_mode!=SHELL_MODE_MOBILE||
 		state->mobile_view!=SHELL_MOBILE_HOME){errno=EINVAL;return -1;}
@@ -15222,9 +15365,8 @@ static int shell_run_launcher_exercise(shell_state*state){
 	for(unsigned attempt=0;attempt<400U&&!opened;attempt++){
 		if(shell_dispatch(state)<0)return -1;
 		opened=shell_open_app_window(
-			state->apps.items[state->apps.filtered[0]].program,title,sizeof(title),&birth
-		);
-		if(opened&&shell_handheld_focused_window(state,NULL)!=opened)opened=0;
+			state->apps.items[state->apps.filtered[0]].program,&window
+		)&&shell_handheld_focused_window(state,NULL)==window.id;
 		if(!opened)usleep(25000);
 	}
 	if(!opened){

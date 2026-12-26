@@ -14,7 +14,7 @@ typedef struct wm_scene_task{
 	int32_t x,y;
 	uint32_t width,height;
 	wm_frame_snap snap;
-	bool active,visible,minimized,maximized,resizable;
+	bool active,visible,stopped,minimized,maximized,resizable;
 	char title[WINDOW_TITLE_MAX];
 	char application[WINDOW_APPLICATION_ID_MAX];
 }wm_scene_task;
@@ -143,6 +143,7 @@ static int scene_collect(wm_state*state,wm_scene*scene){
 		task.width=window.width;
 		task.height=window.height;
 		task.visible=(window.flags&WINDOW_STATE_VISIBLE)!=0;
+		task.stopped=window.activity&&!window_activity_draws(window.activity);
 		task.active=task.visible&&window.id==status.focused_id;
 		task.resizable=true;
 		for(size_t j=0;j<state->fullscreen_count;j++)
@@ -203,6 +204,7 @@ static void scene_write(ipcbus_writer*w,const wm_scene*scene,uint64_t epoch,uint
 		scene_int(w,"frame",(int64_t)t->frame);
 		scene_string(w,"placement",scene_placement(t));
 		scene_bool(w,"visible",t->visible);
+		if(t->stopped)scene_bool(w,"stopped",true);
 		scene_bool(w,"minimized",t->minimized);
 		scene_bool(w,"resizable",t->resizable);
 		ipcbus_write_key(w,"rect");

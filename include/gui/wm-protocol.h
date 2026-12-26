@@ -133,6 +133,26 @@
 #define WM_WINDOW_FLAG_SNAPPED   UINT32_C(0x00020000)
 /* Hidden by Minimize or RestoreOrMinimize, but still an open task window. */
 #define WM_WINDOW_FLAG_MINIMIZED UINT32_C(0x00040000)
+/* The Scene's stopped: it dropped its picture in the background and has to draw anew to be seen. */
+#define WM_WINDOW_FLAG_STOPPED   UINT32_C(0x00080000)
+
+/*
+ * A phone's shell answers the tap on an icon with a card that grows from it to
+ * the application's place, and says so with SetLaunchOrigin {cold: true}. The
+ * manager takes the window's first frame on from where the card is by then.
+ */
+#define WM_LAUNCH_CARD_MS 320U
+#define WM_LAUNCH_CARD_START 160U
+#define WM_LAUNCH_CARD_FULL 1024U
+
+/* How far the card has grown, from WM_LAUNCH_CARD_START to WM_LAUNCH_CARD_FULL. */
+static inline uint32_t wm_launch_card_grown(uint64_t elapsed_ms){
+	uint64_t left=elapsed_ms<WM_LAUNCH_CARD_MS?WM_LAUNCH_CARD_MS-elapsed_ms:0;
+	return WM_LAUNCH_CARD_FULL-(uint32_t)(
+		(WM_LAUNCH_CARD_FULL-WM_LAUNCH_CARD_START)*left*left/
+		((uint64_t)WM_LAUNCH_CARD_MS*WM_LAUNCH_CARD_MS)
+	);
+}
 
 struct wm_window_info{
 	uint32_t id;

@@ -538,6 +538,20 @@ static bool scene_frame(const char*path,const gui_window_info*info,uint64_t*fram
 	return false;
 }
 
+/* Whether the Scene comes to tell that the application draws, or that it has stopped. */
+static bool scene_stops(const char*path,const gui_window_info*info,bool stopped){
+	static struct wm_window_info tasks[WM_SCENE_TASK_MAX];
+	size_t count;
+	for(unsigned retry=0;retry<100;retry++,usleep(20000)){
+		if(gui_wm_client_scene_tasks(path,tasks,ARRAY_SIZE(tasks),&count)<0)continue;
+		for(size_t index=0;index<count;index++)
+			if(tasks[index].id==info->id&&tasks[index].birth==info->birth&&
+				!(tasks[index].flags&WM_WINDOW_FLAG_STOPPED)==!stopped)return true;
+	}
+	errno=ETIMEDOUT;
+	return false;
+}
+
 /* An App's first frame comes after its Show: the Scene must tell it with nothing else happening. */
 int wm_test_scene_first_frame(unsigned output){
 	gui_window_client app;
@@ -580,6 +594,12 @@ int wm_test_scene_first_frame(unsigned output){
 		errno=ETIMEDOUT;
 		goto out;
 	}
+	step="tell that it draws";
+	if(!scene_stops(path,&info,false))goto out;
+	step="tell that it stopped";
+	if(gui_wm_client_minimize(path,info.id,info.birth)<0||!scene_stops(path,&info,true))goto out;
+	step="tell that it is back";
+	if(gui_wm_client_show(path,info.id)<0||!scene_stops(path,&info,false))goto out;
 	status=0;
 	printf("splitwin first frame: Scene has frame %llu\n",(unsigned long long)frame);
 out:
