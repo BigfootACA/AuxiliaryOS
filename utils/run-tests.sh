@@ -1384,7 +1384,8 @@ boot_qemu(){
 	if [ "$rc" != 0 ]&&grep -aqE \
 		'(kernel-only )?tests finished, powering off' "$log";then
 		case "$rc" in
-			124|143)rc=0;;
+			# stopped above; 137 if it took too long to go on a busy host
+			124|137|143)rc=0;;
 		esac
 	fi
 	printf '%s\t%s\n' "${log##*/}" "$((SECONDS-started))" >>"$LOGDIR/profile-times.tsv"
