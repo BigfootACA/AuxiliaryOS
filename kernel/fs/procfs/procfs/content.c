@@ -135,9 +135,9 @@ int ensure_text_locked(proc_node*n,bool refresh){
 		old=n->text;
 		n->text=text.data,n->text_len=text.len,n->text_built=true;
 		text.data=NULL;
-		free(old);
+		kvfree(old);
 	}
-	free(text.data);
+	kvfree(text.data);
 	return r;
 }
 
@@ -151,7 +151,7 @@ int read_text(proc_node*n,off_t pos,void*buffer,size_t count,size_t*copied){
 		n->kind==PROC_PID_NUMA_MAPS){
 		int mm_result=captured_mm_live(n);
 		if(mm_result==ESRCH||mm_result==ESTALE){
-			free(n->text);
+			kvfree(n->text);
 			n->text=NULL,n->text_len=0,n->text_built=true;
 			mutex_unlock(&n->text_lock);
 			return 0;

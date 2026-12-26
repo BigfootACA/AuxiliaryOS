@@ -11,6 +11,7 @@
 #include<kernel/core/log.h>
 #include<kernel/core/spinlock.h>
 #include<kernel/fs/filesystem.h>
+#include<kernel/ipc/ipcbus.h>
 #include<kernel/mm/memory.h>
 #include<kernel/mm/numa.h>
 #include<kernel/mm/shmem.h>
@@ -1296,6 +1297,102 @@ static int b10_random_failure_test(void){
 #if defined(CONFIG_MM_SELFTEST)&&defined(ARCH_VMAP_SHARED)
 extern void mm_test_set_no_runs(task*t);
 
+/* A program the kernel starts may get as many as one that another starts, and no more. */
+static unsigned exec_argument_create_test(char**strings,unsigned count){
+	enum{BYTES=4096,FULL=EXEC_ARG_BYTES_MAX/BYTES};
+	char*argv[FULL+1]={0},*word=malloc(BYTES);
+	unsigned failures=0;
+	task*t=NULL;
+	int result=ENOMEM;
+	if(strings){
+		mm_test_set_no_runs(task_current());
+		errno=0;
+		t=user_task_create_args("many-arguments","/bin/true",strings,NULL);
+		result=errno;
+		mm_test_set_no_runs(NULL);
+	}
+	if(!t){
+		failures++;
+		log_error("FAIL: a program is made with %u arguments in fragmented memory: %s",count,strerror(result));
+	}else{
+		(void)user_task_discard(t);
+		b10_passed++;
+	}
+	t=NULL,result=ENOMEM;
+	if(word){
+		/* With its pointer each takes just BYTES, so the last NULL is what is too much. */
+		memset(word,'x',BYTES);
+		word[BYTES-sizeof(char*)-1]=0;
+		for(unsigned i=0;i<FULL;i++)argv[i]=word;
+		errno=0;
+		t=user_task_create_args("many-arguments","/bin/true",argv,NULL);
+		result=errno;
+	}
+	if(t||result!=E2BIG){
+		failures++;
+		log_error("FAIL: a program is not made with more than exec takes: %s",strerror(result));
+	}else b10_passed++;
+	if(t)(void)user_task_discard(t);
+	free(word);
+	return failures;
+}
+
+/* A command line of many pages is read whole, from its object and from procfs. */
+static unsigned long_command_line_test(void){
+	enum{BYTES=100000};
+	task*self=task_current();
+	char path[64],*line=kvmalloc(BYTES),*got=kvmalloc(BYTES+PAGE_SIZE),*saved;
+	size_t saved_length,length=0;
+	const void*blob=NULL,*data;
+	unsigned failures=0;
+	file*source=NULL;
+	int result=ENOMEM,status=0;
+	ipcbus_writer w;
+	if(!line||!got){
+		kvfree(line),kvfree(got);
+		log_error("FAIL: the long command line fixture starts");
+		return 1;
+	}
+	for(size_t i=0;i<BYTES;i++)line[i]=(char)('a'+i%23);
+	sched_lock_acquire();
+	saved=self->cmdline,saved_length=self->cmdline_len;
+	self->cmdline=line,self->cmdline_len=BYTES;
+	sched_lock_release();
+	mm_test_set_no_runs(self);
+	snprintf(path,sizeof(path),"/kernel/task/%d",(int)self->pid);
+	/* A property is of 64 KiB at most, the answer to Snapshot is not. */
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"property");ipcbus_write_string(&w,"CommandLine");
+	ipcbus_write_key(&w,"start_ns");ipcbus_write_int(&w,(int64_t)task_start_ns(self));
+	ipcbus_write_map_end(&w);
+	result=ipcbus_writer_finish(&w,&data,&length);
+	if(!result)result=ipcbus_kconn_call(NULL,path,"Snapshot",data,length,got,BYTES+PAGE_SIZE,&length,&status,1000);
+	ipcbus_writer_fini(&w);
+	if(!result&&status<0)result=-status;
+	if(!result)blob=ipcbus_view_blob(ipcbus_view_root(got,length,NULL),&length);
+	if(!blob||length!=BYTES||memcmp(blob,line,BYTES)){
+		failures++;
+		log_error("FAIL: the task object has all of a long command line: %s",strerror(result));
+	}else b10_passed++;
+	snprintf(path,sizeof(path),"/proc/%d/cmdline",(int)self->pid);
+	length=0;
+	memzero(got,BYTES);
+	result=file_open(NULL,&source,path,FILE_READ);
+	if(!result)result=file_read(source,got,BYTES+PAGE_SIZE,&length);
+	if(result||length!=BYTES||memcmp(got,line,BYTES)){
+		failures++;
+		log_error("FAIL: procfs has all of a long command line: %s",strerror(result));
+	}else b10_passed++;
+	if(source)file_unref(source);
+	mm_test_set_no_runs(NULL);
+	sched_lock_acquire();
+	self->cmdline=saved,self->cmdline_len=saved_length;
+	sched_lock_release();
+	kvfree(line),kvfree(got);
+	return failures;
+}
+
 /* Many arguments need more than a page to be put on the stack, but no pages side by side. */
 static int exec_argument_test(void){
 	enum{COUNT=3000};
@@ -1318,7 +1415,9 @@ static int exec_argument_test(void){
 		log_error("FAIL: many arguments are put on the stack in fragmented memory: %s",strerror(result));
 	}else b10_passed++;
 	if(mm)mm_unref(mm);
+	failures+=exec_argument_create_test(strings,COUNT);
 	free(strings);
+	failures+=long_command_line_test();
 	return b10_result("many arguments",failures);
 }
 REGISTER_DRIVER_SELFTEST(exec_arguments,"exec-arguments",

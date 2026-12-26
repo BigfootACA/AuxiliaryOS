@@ -15,6 +15,8 @@
 #include<kernel/mm/vma.h>
 #include<kernel/ns/pid.h>
 #include<kernel/ns/nsproxy.h>
+#include<kernel/mm/memory.h>
+#include<kernel/task/elf_load.h>
 #include<kernel/task/signal.h>
 #include<kernel/task/task-api.h>
 #include<kernel/task/workqueue.h>
@@ -25,7 +27,7 @@
 #define TASK_PAGE_MAX 64
 #define TASK_NAME_MAX 16
 #define TASK_MEMORY_MAX 65536
-#define TASK_COMMAND_LINE_MAX 65536
+#define TASK_COMMAND_LINE_MAX EXEC_ARG_BYTES_MAX
 
 enum{
 	TASK_ROOT_PROP_COUNT,TASK_ROOT_PROP_GENERATION,TASK_ROOT_PROP_CAPABILITIES,
@@ -226,9 +228,9 @@ static int task_cmdline_snapshot(task*t,char**out,size_t*len){
 	*out=NULL,*len=0;
 	if((r=task_cmdline_copy(t->pid,NULL,0,&needed)))return r;
 	if(needed>TASK_COMMAND_LINE_MAX)return EMSGSIZE;
-	if(!(buffer=malloc(needed?:1)))return ENOMEM;
+	if(!(buffer=kvmalloc(needed?:1)))return ENOMEM;
 	if((r=task_cmdline_copy(t->pid,buffer,needed,&got))){
-		free(buffer);
+		kvfree(buffer);
 		return r;
 	}
 	if(task_cmdline_test_hook)task_cmdline_test_hook(task_cmdline_test_priv);
@@ -242,7 +244,7 @@ static int task_write_command_line(ipcbus_writer*w,task*t){
 	int r=task_cmdline_snapshot(t,&data,&len);
 	if(r)return r;
 	r=ipcbus_write_blob(w,data,len);
-	free(data);
+	kvfree(data);
 	return r;
 }
 
@@ -639,7 +641,7 @@ static int task_snapshot_method(ipcbus_kcall*call,void*data){
 			r=kobject_bus_reply(call,&w);
 			ipcbus_writer_fini(&w);
 		}
-		free(bytes);
+		kvfree(bytes);
 	}else if(!strcmp(property,"Registers")){
 		mm_struct*mm=task_access_mm(&read,t,&r);
 		task_state state;
@@ -695,7 +697,7 @@ static int task_read_memory_method(ipcbus_kcall*call,void*data){
 	if(task_mm_test_hook)task_mm_test_hook(task_mm_test_priv);
 	mm_struct*mm=task_access_mm(&read,t,&r);
 	if(!mm){r=r?:ESRCH;goto out;}
-	uint8_t*buffer=malloc((size_t)length?:1);
+	uint8_t*buffer=kvmalloc((size_t)length?:1);
 	if(!buffer){mm_unref(mm);r=ENOMEM;goto out;}
 	size_t done=0;
 	while(done<(size_t)length){
@@ -706,14 +708,14 @@ static int task_read_memory_method(ipcbus_kcall*call,void*data){
 	}
 	if(!task_mm_current(t,mm))r=ESTALE;
 	mm_unref(mm);
-	if(r){free(buffer);goto out;}
+	if(r){kvfree(buffer);goto out;}
 	ipcbus_writer w;
 	ipcbus_writer_init(&w,NULL,0);
 	ipcbus_write_map_begin(&w);
 	ipcbus_write_key(&w,"bytes");ipcbus_write_blob(&w,buffer,done);
 	ipcbus_write_key(&w,"completed_bytes");ipcbus_write_int(&w,done);
 	ipcbus_write_map_end(&w);
-	free(buffer);
+	kvfree(buffer);
 	if(!done&&length)r=EIO;
 	if(!r)r=kobject_bus_reply(call,&w);
 	ipcbus_writer_fini(&w);
@@ -861,12 +863,12 @@ static int task_root_snapshot(pid_namespace*ns,pid_t**out,size_t*count){
 		CHKRET(task_pid_ns_snapshot(ns,NULL,0,&written,&initial));
 		if(initial>SIZE_MAX/sizeof(*rows))RET(EOVERFLOW);
 		if(initial){
-			rows=malloc(initial*sizeof(*rows));
+			rows=kvmalloc(initial*sizeof(*rows));
 			if(!rows)RET(ENOMEM);
 		}
 		CHKRET(task_pid_ns_snapshot(ns,rows,initial,&written,&total));
 		if(total<=initial)break;
-		free(rows),rows=NULL;
+		kvfree(rows),rows=NULL;
 	}
 	if(!rows&&total)RET(ENOMEM);
 	for(size_t i=1;i<total;i++){
@@ -961,7 +963,7 @@ static int task_root_list_page(ipcbus_kcall*call,void*data){
 		ipcbus_write_map_end(&w);
 	}else ipcbus_write_null(&w);
 	ipcbus_write_map_end(&w);
-	free(pids);
+	kvfree(pids);
 	task_namespace_put(ns);
 	r=kobject_bus_reply(call,&w);
 	ipcbus_writer_fini(&w);
@@ -1155,7 +1157,7 @@ static void task_views_sync(void){
 		task_put(t);
 	}
 	mutex_unlock(&task_views_lock);
-	free(pids);
+	kvfree(pids);
 	task_views_unregister(dead);
 	if(!refresh)return;
 	for(task_view*view=refresh;view;view=view->refresh_next)task_view_refresh(view);

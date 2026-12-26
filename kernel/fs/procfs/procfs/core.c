@@ -27,8 +27,11 @@ int text_reserve(text_buffer*b,size_t extra){
 		}
 		capacity*=2;
 	}
-	data=realloc(b->data,capacity);
+	data=kvmalloc(capacity);
 	if(unlikely(!data))RET(ENOMEM);
+	if(b->len)memcpy(data,b->data,b->len);
+	data[b->len]=0;
+	kvfree(b->data);
 	b->data=data,b->capacity=capacity;
 	return 0;
 }

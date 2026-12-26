@@ -218,7 +218,7 @@ static int ensure_pids(proc_node*n){
 			break;
 		}
 		if(initial){
-			pids=malloc(initial*sizeof(*pids));
+			pids=kvmalloc(initial*sizeof(*pids));
 			if(unlikely(!pids)){
 				r=ENOMEM;
 				break;
@@ -231,12 +231,12 @@ static int ensure_pids(proc_node*n){
 			pids=NULL;
 			break;
 		}
-		free(pids),pids=NULL;
+		kvfree(pids),pids=NULL;
 		r=EAGAIN;
 	}
 	out:
 	mutex_unlock(&n->text_lock);
-	free(pids);
+	kvfree(pids);
 	return r;
 }
 
@@ -509,8 +509,8 @@ static int proc_close(file*fo){
 	if(unlikely(!fo))RET(EINVAL);
 	if(fo->userdata){
 		proc_node*n=fo->userdata;
-		free(n->text);
-		free(n->pids);
+		kvfree(n->text);
+		kvfree(n->pids);
 		proc_mm_release(n);
 		if(n->environment)task_environment_put(n->environment);
 		if(n->task)task_put(n->task);

@@ -6,17 +6,19 @@ static void free_strings(char**strings){
 	size_t i;
 	if(!strings)return;
 	for(i=0;strings[i];i++)free(strings[i]);
-	free(strings);
+	kvfree(strings);
 }
 
+/* As many as a program may give another in exec. */
 static char**copy_strings(char*const strings[]){
-	size_t i,count=0;
+	size_t i,count=0,total=sizeof(*strings);
 	char**copy;
 	if(strings)while(strings[count]){
-		if(unlikely(count>=128))EPRET(E2BIG);
+		total+=sizeof(*strings)+strlen(strings[count])+1;
+		if(unlikely(total>EXEC_ARG_BYTES_MAX))EPRET(E2BIG);
 		count++;
 	}
-	copy=zalloc((count+1)*sizeof(*copy));
+	copy=kvzalloc((count+1)*sizeof(*copy));
 	if(unlikely(!copy))return NULL;
 	for(i=0;i<count;i++)if(unlikely(!(copy[i]=strdup(strings[i])))){
 		free_strings(copy);

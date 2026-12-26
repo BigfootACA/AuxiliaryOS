@@ -6106,7 +6106,7 @@ expect_in "sh" "$LOGDIR/sh.log" \
 	'sh selftest: [1-9][0-9]* passed, 0 failed' \
 	"break, continue and arithmetic expansion match POSIX behaviour"
 expect_in "sh" "$LOGDIR/sh.log" \
-	'many arguments: 1 checks, 0 failures' \
+	'many arguments: 5 checks, 0 failures' \
 	"a program takes many arguments without pages side by side"
 expect_in "script" "$LOGDIR/script.log" \
 	'script selftest: [1-9][0-9]* passed, 0 failed' \
