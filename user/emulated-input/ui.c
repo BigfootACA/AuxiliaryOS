@@ -172,6 +172,8 @@ static int add_modifier(emulated_input_ui *ui, lv_obj_t *parent,
 		.is_modifier = true,
 	};
 	object = button->object = aux_m3_chip(parent, NULL, button->label, true);
+	if (ui->model->modifiers & spec->modifier)
+		lv_obj_add_state(object, LV_STATE_CHECKED);
 	lv_obj_set_flex_grow(object, 1);
 	(void)aux_lv_set_accessible_name(object, button->label);
 	lv_obj_add_event_cb(object, modifier_value_changed, LV_EVENT_VALUE_CHANGED,
@@ -201,6 +203,9 @@ void emulated_input_ui_build(lv_obj_t *screen, void *opaque)
 	if (!ui || !screen || !ui->model)
 		return;
 	ui->screen = screen;
+	/* The host builds again into a cleaned screen after a theme or language change. */
+	ui->key_count = 0;
+	ui->modifier_count = 0;
 	lv_obj_remove_flag(screen, LV_OBJ_FLAG_SCROLLABLE);
 	lv_obj_set_flex_flow(screen, LV_FLEX_FLOW_COLUMN);
 	lv_obj_set_style_pad_all(screen, 0, 0);

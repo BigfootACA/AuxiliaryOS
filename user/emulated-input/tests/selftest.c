@@ -218,6 +218,21 @@ static void test_ui(void){
 			event_is(&fake,0,EV_KEY,KEY_LEFTCTRL,0),
 			"the release action lifts every held modifier");
 	}
+	{
+		size_t keys=ui.key_count;
+		check(emulated_input_ui_activate_modifier(&ui,EMULATED_INPUT_CTRL,true)==0,
+			"hold Ctrl over a rebuild");
+		/* As the host rebuilds the page for a new theme. */
+		lv_obj_clean(screen);
+		emulated_input_ui_build(screen,&ui);
+		check(ui.key_count==keys&&ui.modifier_count==EMULATED_INPUT_UI_MODIFIER_MAX,
+			"a rebuilt keyboard has every key and modifier once");
+		modifier=find_modifier(&ui,EMULATED_INPUT_CTRL);
+		check(modifier!=SIZE_MAX&&
+			lv_obj_has_state(ui.modifiers[modifier].object,LV_STATE_CHECKED),
+			"and still shows the modifier that is held");
+		check(!emulated_input_ui_release_modifiers(&ui),"let go of Ctrl");
+	}
 	if(EMULATED_INPUT_UI_EXIT_API&&emulated_input_ui_has_exit&&
 		emulated_input_ui_has_exit(&ui)){
 		lv_obj_send_event(ui.exit,LV_EVENT_CLICKED,NULL);
