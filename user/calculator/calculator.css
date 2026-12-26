@@ -1,10 +1,10 @@
-.calculator-root{background-color:#111827;border-width:0;radius:0;padding-top:12px;padding-bottom:12px;padding-left:12px;padding-right:12px;padding-row:10px;}
-.readout{background-color:#1f2937;border-width:0;radius:18px;padding-top:12px;padding-bottom:12px;padding-left:16px;padding-right:16px;padding-row:4px;}
+.calculator-root{background-color:#111827;background-opacity:100%;border-width:0;radius:0;padding-top:12px;padding-bottom:12px;padding-left:12px;padding-right:12px;padding-row:10px;}
+.readout{background-color:#1f2937;background-opacity:100%;border-width:0;radius:18px;padding-top:12px;padding-bottom:12px;padding-left:16px;padding-right:16px;padding-row:4px;}
 .history{color:#94a3b8;text-align:right;font-size:18px;}
 .result{color:#f8fafc;text-align:right;font-size:40px;}
 .result.error{color:#f87171;font-size:24px;}
-.keypad{background-color:transparent;border-width:0;padding-top:10px;padding-row:8px;}
-.row{background-color:transparent;border-width:0;padding-column:8px;}
+.keypad{background-color:transparent;border-width:0;padding-top:10px;padding-bottom:0;padding-left:0;padding-right:0;padding-row:8px;}
+.row{background-color:transparent;border-width:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;padding-column:8px;}
 .key{background-color:#334155;color:#f8fafc;border-width:0;radius:16px;font-size:24px;}
 .key:pressed{background-color:#64748b;}
 .operator{background-color:#475569;color:#bae6fd;}

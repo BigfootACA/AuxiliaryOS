@@ -335,6 +335,41 @@ static void calculator_test_window(void){
 	window_fake_fini(&calculator_test_mock);
 }
 
+/* Four keys of one width fill each row to both of its edges, in a row nobody sees. */
+static void calculator_test_rows(aux_lv_script_ui*ui){
+	static const char*const names[][4]={
+		{"key_clear","key_sign","key_percent","key_backspace"},
+		{"key_7","key_8","key_9","key_divide"},
+		{"key_4","key_5","key_6","key_multiply"},
+		{"key_1","key_2","key_3","key_subtract"},
+		{"key_add","key_0","key_decimal","key_equals"},
+	};
+	lv_obj_t*readout=aux_lv_script_ui_find(ui,"readout");
+	bool even=true,plain=true;
+	for(size_t index=0;index<sizeof(names)/sizeof(names[0]);index++){
+		lv_obj_t*first=aux_lv_script_ui_find(ui,names[index][0]),*row;
+		lv_area_t area,edge[4];
+		if(!first){even=false;break;}
+		row=lv_obj_get_parent(first);
+		lv_obj_update_layout(row);
+		lv_obj_get_coords(row,&area);
+		for(size_t key=0;key<4U;key++){
+			lv_obj_t*object=aux_lv_script_ui_find(ui,names[index][key]);
+			if(!object){even=false;continue;}
+			lv_obj_get_coords(object,&edge[key]);
+			if(LV_ABS(lv_area_get_width(&edge[key])-lv_area_get_width(&edge[0]))>1)even=false;
+			if(key&&edge[key].x1<=edge[key-1U].x2)even=false;
+		}
+		if(edge[0].x1!=area.x1||LV_ABS(edge[3].x2-area.x2)>3||edge[3].x2>area.x2)even=false;
+		if(lv_obj_has_flag(row,LV_OBJ_FLAG_SCROLLABLE)||
+			lv_obj_get_style_border_width(row,LV_PART_MAIN))plain=false;
+	}
+	calculator_test_check(even,"four equal keys fill each row of the script view");
+	calculator_test_check(plain,"a row of keys has no frame and does not scroll");
+	calculator_test_check(readout&&lv_obj_get_style_bg_opa(readout,LV_PART_MAIN)==LV_OPA_COVER&&
+		!lv_obj_get_style_border_width(readout,LV_PART_MAIN),"the readout is a filled panel");
+}
+
 static void calculator_test_script(void){
 	static uint32_t pixels[360U*480U];
 	calculator_script app;
@@ -356,6 +391,9 @@ static void calculator_test_script(void){
 	display_label=aux_lv_script_ui_find(ui,"display");
 	calculator_test_check(display_label&&!
 		strcmp(lv_label_get_text(display_label),"0"),"script view starts at zero");
+	calculator_test_check(display_label&&lv_obj_get_style_text_align(display_label,LV_PART_MAIN)==
+		LV_TEXT_ALIGN_RIGHT,"the script readout stands at the right edge");
+	calculator_test_rows(ui);
 	button=aux_lv_script_ui_find(ui,"key_1");
 	calculator_test_check(button!=NULL,"named XML keys are available to the host");
 	if(button){
