@@ -923,6 +923,24 @@ static unsigned lock_input_events(window_client*client,uint32_t type){
 	return count;
 }
 
+/*
+ * Sends what is queued for a client, or loses it with an error. Says whether
+ * it was lost just once, or not at all without one. Works while the delivery
+ * is paused, as it is for the test of the lock input.
+ */
+static bool send_events(window_client*client,int error){
+	unsigned failed=client->event_test_sends_failed;
+	bool paused=__atomic_exchange_n(&client->device->test_events_paused,false,__ATOMIC_ACQ_REL);
+	client->event_test_send_error=error;
+	(void)queue_work(system_wq,&client->event_work);
+	(void)flush_work(&client->event_work);
+	/* Were it to queue itself again, this would wait for that. */
+	(void)flush_work(&client->event_work);
+	client->event_test_send_error=0;
+	__atomic_store_n(&client->device->test_events_paused,paused,__ATOMIC_RELEASE);
+	return client->event_test_sends_failed-failed==(error?1U:0U);
+}
+
 /* What a client got that asks something of it, whatever the device. */
 static unsigned lock_input_got(window_client*client){
 	static const uint32_t types[]={
@@ -1215,6 +1233,7 @@ static void test_lock_input_race(lock_input_fixture*t){
 /* No input reaches a window behind the lock, be there a lock screen to take it or not. */
 static void test_lock_input(window_lifecycle_fixture*f,window_client*manager,window_client*lock){
 	static lock_input_fixture t;
+	uint64_t serial;
 	int r;
 	memzero(&t,sizeof(t));
 	t.manager=manager,t.lock=lock;
@@ -1294,6 +1313,17 @@ static void test_lock_input(window_lifecycle_fixture*f,window_client*manager,win
 	named_check(!r&&lock_input_got_all(t.app)&&!lock_input_inject(&t,t.app,"injectKey",0)&&
 		!lock_input_inject(&t,t.app,"injectInput",0)&&!lock_input_ime(&t,t.app),
 		"the application has the focus and gets its input again after it");
+	lock_input_forget(&t);
+	t.app->focus_heard=false;
+	if(!r&&!send_events(t.app,ENOMEM))r=ERANGE;
+	named_check(!r&&!t.app->focus_heard&&t.app->event_overflow,"the event that it has the focus is lost in sending");
+	r=lock_call(manager,window_method_manager_action,"setLocked",lock,true,NULL,NULL);
+	serial=t.app->next_serial;
+	named_check(!r&&!lock_input_events(t.app,WINDOW_EVENT_KEYBOARD_FOCUS_IN)&&send_events(t.app,0)&&
+		!t.app->focus_heard&&t.app->next_serial==serial,"and the application is not told of it behind the lock");
+	r=window_seat_set_keyboard_focus(t.seat,t.app->win);
+	if(!r)r=lock_call(manager,window_method_manager_action,"setLocked",lock,false,NULL,NULL);
+	named_check(!r,"the output is unlocked again");
 	test_lock_input_race(&t);
 out:
 	if(t.seat){
@@ -1367,6 +1397,7 @@ static bool focus_told(window_client*client,bool focused){
 static void test_focus_follows_activity(window_lifecycle_fixture*f){
 	window_client*app=NULL,*other=NULL;
 	window_seat*seat=NULL;
+	uint64_t serial;
 	int r;
 	f->windowdev.events=NULL;
 	r=window_client_create(&f->windowdev,14,1008,1008,0,0,AUX_ROLE_NONE,NULL,&app);
@@ -1431,10 +1462,32 @@ static void test_focus_follows_activity(window_lifecycle_fixture*f){
 	r=window_seat_set_keyboard_focus(seat,app->win);
 	named_check(!r&&focus_crowded_out(other)&&focus_told(other,false),"and of the loss it missed");
 	named_check(focus_heard(app,WINDOW_EVENT_KEYBOARD_FOCUS_IN),"a window that missed nothing is told as ever");
+	/* A send that fails loses all that was queued. */
+	(void)focus_heard(other,0);
+	r=window_seat_set_keyboard_focus(seat,other->win);
+	named_check(!r&&focus_queued(app)==1U&&send_events(app,ENOMEM)&&!focus_queued(app)&&app->focus_heard&&app->event_overflow,
+		"a send that fails loses the event that the focus is gone, and is not tried again");
+	named_check(send_events(app,ENOMEM)&&!focus_queued(app)&&app->focus_heard&&app->event_overflow,"nor is the next that fails");
+	named_check(focus_told(app,false)&&!app->event_overflow,"the one that does not tells the window of the loss, and that it missed events");
+	named_check(focus_queued(other)==1U&&send_events(other,ENOMEM)&&focus_told(other,true)&&!other->event_overflow,
+		"a window without an activity is told of the focus a send lost");
+	r=window_seat_set_keyboard_focus(seat,app->win);
+	named_check(!r&&focus_queued(app)==1U&&send_events(app,ENOMEM)&&!app->focus_heard,"a send loses the event that the window has the focus");
+	r=window_client_activity_update(app,true,false);
+	named_check(!r&&focus_heard(app,0)&&!app->focus_heard,"which waits while the window is paused");
+	r=window_client_activity_update(app,true,true);
+	named_check(!r&&focus_heard(app,WINDOW_EVENT_KEYBOARD_FOCUS_IN),"and is told when it resumes");
+	window_client_queue_event(app,WINDOW_EVENT_FRAME_OPPORTUNITY,0,0,1);
+	named_check(send_events(app,ENOMEM)&&app->event_frame_lost&&app->focus_heard,"a frame opportunity lost in sending is known to be");
+	(void)focus_heard(other,WINDOW_EVENT_KEYBOARD_FOCUS_OUT);
 	r=window_seat_set_keyboard_focus(seat,other->win);
 	named_check(!r&&focus_queued(other)==1U,"a window about to go is to hear of the focus");
 	r=call(other,window_method_destroy,0);
 	named_check(!r&&!focus_queued(other)&&!focus_told(other,true),"and hears no more of it once it is gone");
+	other->focus_heard=true;
+	serial=other->next_serial;
+	named_check(send_events(other,0)&&other->next_serial==serial,"a seat that has said nothing of the focus is no news");
+	other->focus_heard=false;
 out:
 	if(seat){
 		f->windowdev.seat=NULL;

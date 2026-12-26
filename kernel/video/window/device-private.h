@@ -210,6 +210,8 @@ struct window_client{
 	uint64_t ui_monitor_budget_ns;
 #ifdef CONFIG_FULL_SELFTEST
 	int ui_test_property_error;
+	int event_test_send_error;
+	unsigned event_test_sends_failed;
 	void(*close_test_check)(window_client*client);
 #endif
 	uint32_t ui_state;

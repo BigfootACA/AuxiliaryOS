@@ -301,12 +301,55 @@ static void window_client_drop_reset_victim(window_client*client){
 /* What the seat said last of the focus, if that is news to the client and it may hear it now. */
 static bool window_client_focus_news_locked(window_client*client,struct window_event*event){
 	bool focused=client->focus_event.type==WINDOW_EVENT_KEYBOARD_FOCUS_IN;
-	if(client->closed||focused==client->focus_heard)return false;
+	if(client->closed||!client->focus_event.type||focused==client->focus_heard)return false;
 	if(focused&&client->activity&&!window_activity_accepts_input(client->activity))return false;
 	*event=client->focus_event;
 	event->cookie=client->activity?client->activity_revision:0;
 	event->serial=++client->next_serial;
 	return true;
+}
+
+static int window_client_send_events(window_client*client,const struct window_event*events,size_t count){
+	ipcbus_writer writer;
+	const void*data;
+	size_t length;
+	int r;
+#ifdef CONFIG_FULL_SELFTEST
+	if(client->event_test_send_error){
+		client->event_test_sends_failed++;
+		return client->event_test_send_error;
+	}
+#endif
+	/* A missing event hint is recovered from UiProbe. */
+	if(!client->device||!client->device->events)return 0;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"client");
+	ipcbus_write_int(&writer,client->id);
+	ipcbus_write_key(&writer,"events");
+	ipcbus_write_blob(&writer,events,count*sizeof(*events));
+	ipcbus_write_map_end(&writer);
+	r=ipcbus_writer_finish(&writer,&data,&length);
+	if(!r)r=ipcbus_kchannel_send_to(client->device->events,client->bus,data,length);
+	ipcbus_writer_fini(&writer);
+	return r;
+}
+
+/*
+ * The client got none of these events. The next one it gets says so, and what
+ * it missed of the focus goes with it. Nothing is sent again for this alone:
+ * what failed may well fail again.
+ */
+static void window_client_events_lost(
+	window_client*client,const struct window_event*events,size_t count,bool focus_heard
+){
+	spinlock_lock(&client->event_lock);
+	client->event_overflow=true;
+	client->focus_heard=focus_heard;
+	for(size_t index=0;index<count;index++)
+		if(events[index].type==WINDOW_EVENT_FRAME_OPPORTUNITY||(events[index].flags&WINDOW_EVENT_FRAME_LOST))
+			client->event_frame_lost=true;
+	spinlock_unlock(&client->event_lock);
 }
 
 /*
@@ -317,10 +360,8 @@ static bool window_client_focus_news_locked(window_client*client,struct window_e
 static void window_client_event_work(work_struct*work){
 	window_client*client=container_of(work,window_client,event_work);
 	struct window_event*batch;
-	ipcbus_writer writer;
-	const void*data;
-	size_t count=0,length;
-	bool property_failed=false;
+	size_t count=0;
+	bool property_failed=false,focus_heard=false;
 #ifdef CONFIG_SELFTEST
 	if(client->device&&__atomic_load_n(&client->device->test_events_paused,__ATOMIC_ACQUIRE))return;
 #endif
@@ -329,6 +370,7 @@ static void window_client_event_work(work_struct*work){
 		/* Serialize the event drain and send with activity transitions. */
 		mutex_lock_uninterruptible(&client->control_lock);
 		spinlock_lock(&client->event_lock);
+		focus_heard=client->focus_heard;
 		while(client->event_count){
 			struct window_event event=client->events[client->event_tail];
 			client->event_tail=(client->event_tail+1U)%WINDOW_EVENT_QUEUE_SIZE;
@@ -349,25 +391,16 @@ static void window_client_event_work(work_struct*work){
 			batch[0].flags|=WINDOW_EVENT_FRAME_LOST;
 			client->event_frame_lost=false;
 		}
-		spinlock_unlock(&client->event_lock);
-	}
-	if(count){
-		if(!client->device||!client->device->events){
-			/* A missing event hint is recovered from UiProbe. */
-		}else{
-			ipcbus_writer_init(&writer,NULL,0);
-			ipcbus_write_map_begin(&writer);
-			ipcbus_write_key(&writer,"client");
-			ipcbus_write_int(&writer,client->id);
-			ipcbus_write_key(&writer,"events");
-			ipcbus_write_blob(&writer,batch,count*sizeof(*batch));
-			ipcbus_write_map_end(&writer);
-			(void)(ipcbus_writer_finish(&writer,&data,&length)||
-				ipcbus_kchannel_send_to(client->device->events,client->bus,data,length));
-			ipcbus_writer_fini(&writer);
+		/* Set still when a send failed after these were queued, or only the focus is to go. */
+		if(count&&client->event_overflow){
+			batch[0].flags|=WINDOW_EVENT_OVERFLOW;
+			client->event_overflow=false;
 		}
+		spinlock_unlock(&client->event_lock);
+		if(count&&window_client_send_events(client,batch,count))
+			window_client_events_lost(client,batch,count,focus_heard);
+		mutex_unlock(&client->control_lock);
 	}
-	if(batch)mutex_unlock(&client->control_lock);
 	if(client->ui_probe_property){
 		bool notify;
 		uint64_t attachment,revision,serial,due;
