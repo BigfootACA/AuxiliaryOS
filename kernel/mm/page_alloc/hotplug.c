@@ -613,10 +613,13 @@ static uintn_t boot_metadata_pages(size_t mapped){
 	if(unlikely(!at||!(virt=vmalloc_reserve_boot(mapped))))return 0;
 	for(;done<mapped&&(run=mm_usable_next(&at,end));at+=run){
 		run=MIN(run,mapped-done);
-		if(unlikely(mm_map_virt_to_phy(virt+done,at,run,MEM_KERNEL,flags)))return 0;
+		if(unlikely(mm_map_virt_to_phy(virt+done,at,run,MEM_KERNEL,flags)))break;
 		done+=run,pieces++;
 	}
-	if(unlikely(done<mapped))return 0;
+	if(unlikely(done<mapped)){
+		vfree((void*)virt);
+		return 0;
+	}
 	log_info("page metadata: %"FMT_S" bytes in %"FMT_S" pieces, mapped side by side",mapped,pieces);
 	return virt;
 }
