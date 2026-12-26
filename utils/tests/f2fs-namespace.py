@@ -99,12 +99,14 @@ def leave_tails(image):
 
 
 def leave_xattr_junk(image):
-    """Two files whose inline xattr area the host filled: junk without the magic,
-    and a list with the magic whose first entry runs past the area."""
+    """Files whose inline xattr area the host filled: junk without the magic,
+    a list with the magic whose first entry runs past the area, and one with a
+    nameless index that only a search for the encryption context refuses."""
     tree = image.with_suffix(".tree")
     tree.mkdir()
     areas = {"junk": bytes(range(1, 201)),
-             "broken": struct.pack("<II16xBBH", 0xF2F52011, 1, 1, 255, 0xFFFF)}
+             "broken": struct.pack("<II16xBBH", 0xF2F52011, 1, 1, 255, 0xFFFF),
+             "hidden": struct.pack("<II16xBBH4x", 0xF2F52011, 1, 0, 1, 0)}
     for name in areas:
         (tree / name).write_text(name)
     recovery.run(["sload.f2fs", "-f", tree, image], accepted=(0, 1))

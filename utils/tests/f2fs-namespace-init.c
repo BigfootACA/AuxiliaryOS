@@ -463,6 +463,8 @@ static void xattr_check(void){
 	struct stat st;
 	expect_file("/mnt/junk","junk",1);
 	if(!stat("/mnt/broken",&st)||errno!=EIO)fail("broken list accepted","/mnt/broken");
+	/* a context could follow the bad entry, so this is not a plaintext file */
+	if(!stat("/mnt/hidden",&st)||errno!=EIO)fail("unreadable list taken as plaintext","/mnt/hidden");
 }
 
 static const struct test_case{

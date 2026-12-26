@@ -175,7 +175,10 @@ static int f2fs_inode_parse(optical_super*super,uint32_t nid,const uint8_t*raw,f
 	if(extra_words+xattr>=F2FS_DEF_ADDRS_PER_INODE)return EINVAL;
 	int r=f2fs_strict_root(super,raw,nid,xattr);
 	if(r)return r;
-	inode->encrypted=(raw[2]&0x04U)||!f2fs_inode_context(super,raw,nid,xattr);
+	/* A list that cannot be read may hide a context: that is not plaintext. */
+	int context=f2fs_inode_context(super,raw,nid,xattr);
+	if(context&&context!=ENODATA)return context;
+	inode->encrypted=(raw[2]&0x04U)||!context;
 	direct=F2FS_DEF_ADDRS_PER_INODE-extra_words-xattr;
 	inode->extra_bytes=extra_bytes;
 	inode->inline_xattr=xattr;
