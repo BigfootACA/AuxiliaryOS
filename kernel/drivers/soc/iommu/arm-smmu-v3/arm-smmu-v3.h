@@ -220,6 +220,8 @@ struct smmuv3_hw{
 	smmuv3_l2**l2_tables;
 	unsigned l1_count;
 	smmuv3_queue cmdq;
+	/* Commands ever queued, under cmd_lock. */
+	uint64_t cmd_count;
 	smmuv3_queue evtq;
 	mutex lock;
 	spinlock cmd_lock;

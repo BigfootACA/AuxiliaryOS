@@ -3,7 +3,10 @@
 #include<kernel/core/of.h>
 #include<kernel/crypt/hwrng.h>
 #include<kernel/mm/memory.h>
+#include<kernel/soc/cpu.h>
+#include<kernel/task/task-api.h>
 #include<kernel/tests/selftest.h>
+#include<kernel/time/timer.h>
 
 extern const unsigned char _binary_glymur_mainline_dtb_start[];
 extern const unsigned char _binary_glymur_mainline_dtb_end[];
@@ -24,6 +27,11 @@ typedef struct smmuv3_test_fixture{
 	bool inject_illegal;
 	bool advance_error;
 	bool stall_sync_once;
+	/* The queue takes commands, and only the test moves CONS. */
+	bool hold_consumer;
+	/* CONS reads bad_cons, from the start or from the next sync on. */
+	bool cons_bad,bad_after_sync;
+	uint32_t bad_cons;
 }smmuv3_test_fixture;
 
 static smmuv3_test_fixture smmuv3_test;
@@ -37,6 +45,7 @@ static uint32_t smmuv3_test_read32(void*context,uint32_t reg){
 	else if(reg<SMMUV3_REG_SIZE)
 		registers=test->regs+reg/sizeof(uint32_t);
 	else return 0;
+	if(reg==SMMUV3_CMDQ_CONS&&test->cons_bad)return test->bad_cons;
 	if(reg==SMMUV3_CMDQ_CONS&&test->inject_illegal){
 		test->inject_illegal=false;
 		return *registers|(SMMUV3_CMDQ_ERR_ILLEGAL<<24);
@@ -64,6 +73,11 @@ static void smmuv3_test_write32(void*context,uint32_t reg,uint32_t value){
 		uint64_t*entry=queue->base+(producer&(entries-1U))*queue->entry_dwords;
 		uint32_t opcode=(uint32_t)(entry[0]&0xffU);
 		if(opcode==SMMUV3_CMDQ_OP_CFGI_STE)smmuv3_test_trace(test,'C');
+		if(test->hold_consumer){
+			if(opcode==SMMUV3_CMDQ_OP_SYNC&&test->bad_after_sync)test->cons_bad=true;
+			*registers=value;
+			return;
+		}
 		if(opcode==SMMUV3_CMDQ_OP_SYNC){
 			if(test->stall_sync_once){
 				test->stall_sync_once=false;
@@ -335,6 +349,216 @@ out:
 	return r;
 }
 
+typedef struct smmuv3_test_sender{
+	smmuv3_hw*hw;
+	task*thread;
+	bool sync,done;
+	int result;
+}smmuv3_test_sender;
+
+static int smmuv3_test_send(void*argument){
+	smmuv3_test_sender*sender=argument;
+	sender->result=smmuv3_command(sender->hw,SMMUV3_CMDQ_OP_TLBI_NH_ASID,0,sender->sync);
+	__atomic_store_n(&sender->done,true,__ATOMIC_RELEASE);
+	return 0;
+}
+
+static int smmuv3_test_sender_start(smmuv3_test_sender*sender,smmuv3_hw*hw,bool sync){
+	sender->hw=hw,sender->sync=sync;
+	sender->thread=task_create_kernel_ex("smmuv3-sender",smmuv3_test_send,sender,
+		TASK_PRIORITY_DEFAULT,false);
+	if(!sender->thread)return ENOMEM;
+	int r=task_start(sender->thread);
+	if(r){
+		task_free(sender->thread);
+		sender->thread=NULL;
+	}
+	return r;
+}
+
+static bool smmuv3_test_sent(const smmuv3_test_sender*sender){
+	return __atomic_load_n(&sender->done,__ATOMIC_ACQUIRE);
+}
+
+/* Gives the senders up to 200ms to queue up to producer, or to return. */
+static bool smmuv3_test_reaches(const smmuv3_hw*hw,uint32_t producer){
+	for(unsigned i=0;i<200U;i++){
+		if(__atomic_load_n(&hw->cmdq.producer,__ATOMIC_ACQUIRE)==producer)return true;
+		task_msleep(1);
+	}
+	return false;
+}
+
+static bool smmuv3_test_returns(const smmuv3_test_sender*sender){
+	for(unsigned i=0;i<200U&&!smmuv3_test_sent(sender);i++)task_msleep(1);
+	return smmuv3_test_sent(sender);
+}
+
+/* A sender spins until the test moves CONS: the two need a CPU each. */
+static bool smmuv3_test_has_two_cpus(void){
+	unsigned count=0;
+	for(size_t i=0;i<ARRAYLEN(cpus_virt_map);i++){
+		cpu*processor=cpus_virt_map[i];
+		if(processor&&__atomic_load_n(&processor->status,__ATOMIC_ACQUIRE)==CPU_RUNNING)count++;
+	}
+	return count>1U;
+}
+
+/* Two CPUs send a sync each: each returns when its own has been consumed. */
+static int smmuv3_test_two_syncs(uint32_t start){
+	device dev={0};
+	smmuv3_hw hw;
+	smmuv3_test_sender first={0},second={0};
+	uint32_t*consumer=smmuv3_test.regs+SMMUV3_CMDQ_CONS/sizeof(uint32_t);
+	uint32_t own,both;
+	int r=EIO;
+	smmuv3_test_init(&smmuv3_test,&hw,&dev);
+	if(smmuv3_queue_alloc(&hw,&hw.cmdq,3U,SMMUV3_CMDQ_ENT_DWORDS))goto out;
+	own=(start+2U)&smmuv3_queue_mask(&hw.cmdq);
+	both=(start+4U)&smmuv3_queue_mask(&hw.cmdq);
+	hw.cmdq.producer=hw.cmdq.consumer=start;
+	smmuv3_test.regs[SMMUV3_CMDQ_PROD/sizeof(uint32_t)]=start;
+	*consumer=start;
+	smmuv3_test.hold_consumer=true;
+	if(smmuv3_test_sender_start(&first,&hw,true)||!smmuv3_test_reaches(&hw,own))goto out;
+	if(smmuv3_test_sender_start(&second,&hw,true)||!smmuv3_test_reaches(&hw,both)){
+		log_error("the second sender could not queue while the first waited");
+		goto out;
+	}
+	task_msleep(5);
+	if(smmuv3_test_sent(&first)||smmuv3_test_sent(&second))goto out;
+	__atomic_store_n(consumer,own,__ATOMIC_RELEASE);
+	if(!smmuv3_test_returns(&first)||first.result)goto out;
+	task_msleep(5);
+	if(smmuv3_test_sent(&second))goto out;
+	__atomic_store_n(consumer,both,__ATOMIC_RELEASE);
+	if(!smmuv3_test_returns(&second)||second.result)goto out;
+	r=0;
+out:
+	smmuv3_test.hold_consumer=false;
+	__atomic_store_n(consumer,hw.cmdq.producer,__ATOMIC_RELEASE);
+	if(first.thread&&task_join(first.thread,NULL))r=EIO;
+	if(second.thread&&task_join(second.thread,NULL))r=EIO;
+	smmuv3_queue_free(&hw,&hw.cmdq);
+	if(smmuv3_test.active_allocations)r=EIO;
+	return r;
+}
+
+/* A sender that finds the ring full waits for room with the lock free. */
+static int smmuv3_test_full_queue(void){
+	device dev={0};
+	smmuv3_hw hw;
+	smmuv3_test_sender sender={0};
+	uint32_t*consumer=smmuv3_test.regs+SMMUV3_CMDQ_CONS/sizeof(uint32_t);
+	bool lock_free=false;
+	int r=EIO;
+	smmuv3_test_init(&smmuv3_test,&hw,&dev);
+	if(smmuv3_queue_alloc(&hw,&hw.cmdq,2U,SMMUV3_CMDQ_ENT_DWORDS))goto out;
+	smmuv3_test.hold_consumer=true;
+	for(unsigned i=0;i<4U;i++)
+		if(smmuv3_command(&hw,SMMUV3_CMDQ_OP_TLBI_NH_ASID,0,false))goto out;
+	if(smmuv3_test_sender_start(&sender,&hw,false))goto out;
+	task_msleep(5);
+	for(unsigned i=0;i<100U&&!lock_free;i++){
+		if(!spinlock_trylock(&hw.cmd_lock)){
+			spinlock_unlock(&hw.cmd_lock);
+			lock_free=true;
+		}else task_msleep(1);
+	}
+	if(!lock_free||smmuv3_test_sent(&sender))goto out;
+	__atomic_store_n(consumer,1U,__ATOMIC_RELEASE);
+	if(!smmuv3_test_returns(&sender)||sender.result||hw.cmdq.producer!=5U)goto out;
+	r=0;
+out:
+	smmuv3_test.hold_consumer=false;
+	__atomic_store_n(consumer,hw.cmdq.producer,__ATOMIC_RELEASE);
+	if(sender.thread&&task_join(sender.thread,NULL))r=EIO;
+	smmuv3_queue_free(&hw,&hw.cmdq);
+	if(smmuv3_test.active_allocations)r=EIO;
+	return r;
+}
+
+/* A sync nothing completes: 1s for a caller with IRQs on, 10ms with them off. */
+static int smmuv3_test_sync_timeout(void){
+	device dev={0};
+	smmuv3_hw hw;
+	uint64_t start,on,off;
+	uintn_t flags;
+	int first,second,r=EIO;
+	smmuv3_test_init(&smmuv3_test,&hw,&dev);
+	if(smmuv3_queue_alloc(&hw,&hw.cmdq,3U,SMMUV3_CMDQ_ENT_DWORDS))goto out;
+	smmuv3_test.hold_consumer=true;
+	start=timer_read_tick();
+	first=smmuv3_command(&hw,SMMUV3_CMDQ_OP_TLBI_NH_ASID,0,true);
+	on=(timer_read_tick()-start)*1000U/timer_read_freq();
+	flags=irq_save();
+	start=timer_read_tick();
+	second=smmuv3_command(&hw,SMMUV3_CMDQ_OP_TLBI_NH_ASID,0,true);
+	off=(timer_read_tick()-start)*1000U/timer_read_freq();
+	irq_restore(flags);
+	log_debug("SMMUv3 sync gave up after %llu ms, and %llu ms with IRQs off",
+		(unsigned long long)on,(unsigned long long)off);
+	if(first!=ETIMEDOUT||second!=ETIMEDOUT||on<1000U||on>=5000U||
+		off<10U||off>=500U)goto out;
+	r=0;
+out:
+	smmuv3_queue_free(&hw,&hw.cmdq);
+	if(smmuv3_test.active_allocations)r=EIO;
+	return r;
+}
+
+/* A CONS that says nothing completes no sync: one that leaves more pending than
+ * was ever queued or than the ring holds, or all ones at the last ring index. */
+static int smmuv3_test_bad_cons_sync(uint32_t start,uint32_t bad){
+	device dev={0};
+	smmuv3_hw hw;
+	uintn_t flags;
+	int result,r=EIO;
+	smmuv3_test_init(&smmuv3_test,&hw,&dev);
+	if(smmuv3_queue_alloc(&hw,&hw.cmdq,3U,SMMUV3_CMDQ_ENT_DWORDS))goto out;
+	hw.cmdq.producer=hw.cmdq.consumer=start;
+	smmuv3_test.regs[SMMUV3_CMDQ_PROD/sizeof(uint32_t)]=start;
+	smmuv3_test.regs[SMMUV3_CMDQ_CONS/sizeof(uint32_t)]=start;
+	smmuv3_test.hold_consumer=smmuv3_test.bad_after_sync=true;
+	smmuv3_test.bad_cons=bad;
+	flags=irq_save();
+	result=smmuv3_command(&hw,SMMUV3_CMDQ_OP_TLBI_NH_ASID,0,true);
+	irq_restore(flags);
+	if(result!=ETIMEDOUT)goto out;
+	r=0;
+out:
+	smmuv3_queue_free(&hw,&hw.cmdq);
+	if(smmuv3_test.active_allocations)r=EIO;
+	return r;
+}
+
+/* All ones is no room either: nothing is written. */
+static int smmuv3_test_bad_cons_insert(void){
+	device dev={0};
+	smmuv3_hw hw;
+	uintn_t flags;
+	uint64_t*entry;
+	int result,r=EIO;
+	smmuv3_test_init(&smmuv3_test,&hw,&dev);
+	if(smmuv3_queue_alloc(&hw,&hw.cmdq,3U,SMMUV3_CMDQ_ENT_DWORDS))goto out;
+	hw.cmdq.producer=hw.cmdq.consumer=13U;
+	smmuv3_test.regs[SMMUV3_CMDQ_PROD/sizeof(uint32_t)]=13U;
+	smmuv3_test.cons_bad=true;
+	smmuv3_test.bad_cons=UINT32_MAX;
+	entry=(uint64_t*)hw.cmdq.base+5U*SMMUV3_CMDQ_ENT_DWORDS;
+	entry[0]=entry[1]=0;
+	flags=irq_save();
+	result=smmuv3_command(&hw,SMMUV3_CMDQ_OP_TLBI_NH_ASID,0,false);
+	irq_restore(flags);
+	if(result!=ETIMEDOUT||entry[0]||hw.cmdq.producer!=13U||
+		smmuv3_test.regs[SMMUV3_CMDQ_PROD/sizeof(uint32_t)]!=13U)goto out;
+	r=0;
+out:
+	smmuv3_queue_free(&hw,&hw.cmdq);
+	if(smmuv3_test.active_allocations)r=EIO;
+	return r;
+}
+
 static int smmuv3_test_pending_unmap(void){
 	device dev={0};
 	smmuv3_hw hw;
@@ -453,6 +677,17 @@ static int arm_smmu_v3_selftest(void){
 	CHECK(smmuv3_test_queue_math(),"queue wrap, full/empty state and overflow phase");
 	CHECK(smmuv3_test_cmdq_recovery(),"illegal command replacement advances the queue");
 	CHECK(smmuv3_test_error_interrupt(),"a command error's interrupt takes and returns the queue");
+	if(smmuv3_test_has_two_cpus()){
+		CHECK(smmuv3_test_two_syncs(0U),"two syncs in flight each complete at their own position");
+		CHECK(smmuv3_test_two_syncs(14U),"two syncs in flight across the ring's wrap");
+		CHECK(smmuv3_test_full_queue(),"a full queue is waited for without the lock");
+	}else
+		log_info("SKIP: the SMMUv3 concurrent command checks need two CPUs");
+	CHECK(smmuv3_test_sync_timeout(),"a stalled sync times out by the caller's IRQ state");
+	CHECK(smmuv3_test_bad_cons_sync(0U,13U),"a CONS behind all that was queued completes nothing");
+	CHECK(smmuv3_test_bad_cons_sync(0U,6U),"a CONS further behind than the ring completes nothing");
+	CHECK(smmuv3_test_bad_cons_sync(13U,UINT32_MAX),"an all ones CONS completes nothing");
+	CHECK(smmuv3_test_bad_cons_insert(),"an all ones CONS is no room for a command");
 	CHECK(smmuv3_test_stream_table(),"sparse two-level tables and STE replacement ordering");
 	CHECK(smmuv3_test_pending_unmap(),"failed TLB sync retries from partial unmap progress");
 	CHECK(smmuv3_test_stop_retains_queues(),"stop failure retains queue and table memory");

@@ -1,5 +1,6 @@
 #define TAG "arm-smmu-v3"
 #include"arm-smmu-v3.h"
+#include<kernel/time/timer.h>
 
 uint32_t smmuv3_read(smmuv3_hw*hw,uint32_t reg){
 	if(hw->test_ops&&hw->test_ops->read32)
@@ -205,53 +206,85 @@ bool smmuv3_cmdq_recover_locked(smmuv3_hw*hw,uint32_t raw_cons){
 	return true;
 }
 
-static int smmuv3_cmd_insert(smmuv3_hw*hw,uint64_t word0,uint64_t word1){
+/* How long a command may wait for room and for its sync: as Linux does with
+ * ARM_SMMU_POLL_TIMEOUT_US, and far less for a caller that has IRQs off. */
+#define SMMUV3_CMDQ_TIMEOUT_MS        1000U
+#define SMMUV3_CMDQ_IRQS_OFF_TIMEOUT_MS 10U
+
+/* Under cmd_lock: takes in what the SMMU has consumed since the last look.
+ * False for a CONS that says nothing: all ones, as from a device that is gone,
+ * or one that leaves more pending than the ring holds. */
+static bool smmuv3_cmdq_update_locked(smmuv3_hw*hw){
 	smmuv3_queue*queue=&hw->cmdq;
-	uint32_t entries=smmuv3_queue_entries(queue),mask=smmuv3_queue_mask(queue);
-	uint32_t raw_cons;
-	uint64_t*entry;
-	for(unsigned timeout=0;timeout<1000000U;timeout++){
+	uint32_t raw_cons=smmuv3_read(hw,SMMUV3_CMDQ_CONS);
+	if(raw_cons!=UINT32_MAX&&smmuv3_cmdq_recover_locked(hw,raw_cons))
 		raw_cons=smmuv3_read(hw,SMMUV3_CMDQ_CONS);
-		if(smmuv3_cmdq_recover_locked(hw,raw_cons))
-			raw_cons=smmuv3_read(hw,SMMUV3_CMDQ_CONS);
-		queue->consumer=raw_cons&mask;
-		if(!smmuv3_queue_full(queue,queue->producer,queue->consumer))break;
-		if(timeout==999999U)return ETIMEDOUT;
+	/* Bit 31 is reserved: no CONS of a working SMMU is all ones. */
+	if(raw_cons==UINT32_MAX)return false;
+	uint32_t consumer=raw_cons&smmuv3_queue_mask(queue);
+	if(((queue->producer-consumer)&smmuv3_queue_mask(queue))>smmuv3_queue_entries(queue))
+		return false;
+	queue->consumer=consumer;
+	return true;
+}
+
+/* Queues a command once there is room. *position counts the commands queued up
+ * to and with this one, so no wrap of the ring can bring it back. */
+static int smmuv3_cmd_insert(smmuv3_hw*hw,uint64_t word0,uint64_t word1,
+	uint64_t deadline,uint64_t*position){
+	smmuv3_queue*queue=&hw->cmdq;
+	uint32_t entries=smmuv3_queue_entries(queue);
+	uint64_t*entry;
+	for(;;){
+		bool late=timer_read_tick()>=deadline;
+		uintn_t flags=spinlock_lock_irqsave(&hw->cmd_lock);
+		if(smmuv3_cmdq_update_locked(hw)&&
+			!smmuv3_queue_full(queue,queue->producer,queue->consumer)){
+			entry=queue->base+(queue->producer&(entries-1U))*queue->entry_dwords;
+			entry[0]=word0;
+			entry[1]=word1;
+			smmuv3_dma_sync(
+				hw,queue->dma+(dma_addr_t)(entry-queue->base)*sizeof(uint64_t),
+				queue->entry_dwords*sizeof(uint64_t),DMA_TO_DEVICE,false
+			);
+			queue->producer=smmuv3_queue_advance(queue,queue->producer);
+			*position=++hw->cmd_count;
+			smmuv3_write(hw,SMMUV3_CMDQ_PROD,queue->producer);
+			spinlock_unlock_irqrestore(&hw->cmd_lock,flags);
+			return 0;
+		}
+		spinlock_unlock_irqrestore(&hw->cmd_lock,flags);
+		if(late)return ETIMEDOUT;
 		cpu_relax();
 	}
-	entry=queue->base+(queue->producer&(entries-1U))*queue->entry_dwords;
-	entry[0]=word0;
-	entry[1]=word1;
-	smmuv3_dma_sync(
-		hw,queue->dma+(dma_addr_t)(entry-queue->base)*sizeof(uint64_t),
-		queue->entry_dwords*sizeof(uint64_t),DMA_TO_DEVICE,false
-	);
-	queue->producer=smmuv3_queue_advance(queue,queue->producer);
-	smmuv3_write(hw,SMMUV3_CMDQ_PROD,queue->producer);
-	return 0;
+}
+
+/* Until the SMMU has consumed the command at position, whatever follows it. */
+static int smmuv3_cmd_wait(smmuv3_hw*hw,uint64_t position,uint64_t deadline){
+	smmuv3_queue*queue=&hw->cmdq;
+	for(;;){
+		bool late=timer_read_tick()>=deadline;
+		uintn_t flags=spinlock_lock_irqsave(&hw->cmd_lock);
+		bool valid=smmuv3_cmdq_update_locked(hw);
+		uint32_t pending=(queue->producer-queue->consumer)&smmuv3_queue_mask(queue);
+		/* cmd_count is never below position; pending can be above it. */
+		bool done=valid&&pending<=hw->cmd_count-position;
+		spinlock_unlock_irqrestore(&hw->cmd_lock,flags);
+		if(done)return 0;
+		if(late)return ETIMEDOUT;
+		cpu_relax();
+	}
 }
 
 int smmuv3_command(smmuv3_hw*hw,uint64_t word0,uint64_t word1,bool sync){
-	smmuv3_queue*queue=&hw->cmdq;
-	uint32_t mask=smmuv3_queue_mask(queue);
-	uint32_t raw_cons;
-	uintn_t flags;
+	/* The caller's IRQ state: it is what every wait below runs with. */
+	uint64_t ms=irq_enabled()?SMMUV3_CMDQ_TIMEOUT_MS:SMMUV3_CMDQ_IRQS_OFF_TIMEOUT_MS;
+	uint64_t deadline=timer_read_tick()+timer_read_freq()*ms/1000U;
+	uint64_t position;
 	int r;
-	flags=spinlock_lock_irqsave(&hw->cmd_lock);
-	if((r=smmuv3_cmd_insert(hw,word0,word1))!=0)goto out;
-	if(sync&&(r=smmuv3_cmd_insert(hw,smmuv3_sync_command(),0))==0)
-		for(unsigned timeout=0;timeout<1000000U;timeout++){
-			raw_cons=smmuv3_read(hw,SMMUV3_CMDQ_CONS);
-			if(smmuv3_cmdq_recover_locked(hw,raw_cons))
-				raw_cons=smmuv3_read(hw,SMMUV3_CMDQ_CONS);
-			queue->consumer=raw_cons&mask;
-			if(smmuv3_queue_empty(queue->consumer,queue->producer))break;
-			if(timeout==999999U)r=ETIMEDOUT;
-			cpu_relax();
-		}
-out:
-	spinlock_unlock_irqrestore(&hw->cmd_lock,flags);
-	return r;
+	if((r=smmuv3_cmd_insert(hw,word0,word1,deadline,&position))!=0||!sync)return r;
+	if((r=smmuv3_cmd_insert(hw,smmuv3_sync_command(),0,deadline,&position))!=0)return r;
+	return smmuv3_cmd_wait(hw,position,deadline);
 }
 
 int smmuv3_cfgi_ste(smmuv3_hw*hw,uint32_t sid){
