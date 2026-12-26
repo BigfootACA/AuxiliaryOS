@@ -649,6 +649,16 @@ typedef struct shell_state{
 	desktop_shell_backoff quick_follow_backoff;
 	uint32_t layout_chooser_mode;
 	uint32_t layout_chooser_source;
+	/* A tablet's Recents: the menu of one card, with the item the keys are on. */
+	lv_obj_t*task_menu;
+	uint32_t task_menu_id;
+	uint64_t task_menu_birth;
+	size_t task_menu_item;
+	/* The application that waits at the side for another to be chosen, and the choice of a card by key. */
+	uint32_t split_source_id;
+	uint64_t split_source_birth;
+	lv_obj_t*task_key_frame;
+	uint32_t task_key_id;
 	bool gesture_chrome_revealed;
 	uint64_t gesture_chrome_revealed_until_ms;
 	uint32_t gesture_chrome_revealed_edge;
@@ -801,6 +811,10 @@ static bool shell_kiosk_set(const shell_state*state);
 static bool shell_restricted(const shell_state*state);
 static void shell_launch_taskbar_app(const char*program);
 static int shell_activate_task_id(uint32_t id,uint64_t birth,const char*title);
+static int shell_show_placed(shell_state*state,uint32_t id,uint64_t birth,const char*title);
+static int shell_close_task_id(shell_state*state,uint32_t id,uint64_t birth);
+static void shell_task_menu_close(shell_state*state);
+static void shell_clear_mobile_tasks_layer(shell_state*state);
 static size_t shell_task_title_limit(
 	const char*title,size_t length,const lv_font_t*font,size_t width
 );
@@ -811,6 +825,8 @@ static void shell_launch(lv_event_t*event);
 
 typedef struct shell_task_ref{
 	uint32_t id;
+	/* The WM_WINDOW_FLAG_* the window was listed with. */
+	uint32_t flags;
 	uint64_t birth;
 }shell_task_ref;
 
@@ -821,7 +837,7 @@ static void shell_task_ref_delete(lv_event_t*event){
 static shell_task_ref*shell_task_ref_attach(lv_obj_t*object,const struct wm_window_info*window){
 	shell_task_ref*ref=malloc(sizeof(*ref));
 	if(!ref)return NULL;
-	*ref=(shell_task_ref){.id=window->id,.birth=window->birth};
+	*ref=(shell_task_ref){.id=window->id,.flags=window->flags,.birth=window->birth};
 	lv_obj_set_user_data(object,ref);
 	lv_obj_add_event_cb(object,shell_task_ref_delete,LV_EVENT_DELETE,ref);
 	return ref;
@@ -2911,6 +2927,21 @@ static void shell_retry_quick_follow(shell_state*state,uint64_t now){
 	if(state->mobile_view==SHELL_MOBILE_APP)shell_refresh_gesture_chrome(state);
 }
 
+/* From Recents to the application the manager has placed. */
+static void shell_follow_layout(shell_state*state,uint32_t id){
+	struct wm_window_info*windows=NULL;
+	size_t count=0;
+	uint64_t birth=0;
+	char title[WINDOW_TITLE_MAX]="App";
+	if(shell_list_windows(state->wm_path,&windows,&count)==0)
+		for(size_t index=0;index<count;index++)if(windows[index].id==id){
+			birth=windows[index].birth;
+			if(windows[index].title[0])strlcpy(title,windows[index].title,sizeof(title));
+		}
+	free(windows);
+	if(!birth||shell_show_placed(state,id,birth,title)<0)shell_nav_back(NULL);
+}
+
 /*
  * The launcher shortcut is pressed over whatever window has focus, so the
  * manager counts it, says so on the subscription, and the shell picks the
@@ -2968,8 +2999,13 @@ static void shell_poll_launcher_requests(shell_state*state,uint64_t now){
 		case WM_NAV_ACTION_LAYOUT_SPLIT:
 		case WM_NAV_ACTION_LAYOUT_FLOAT:
 		case WM_NAV_ACTION_LAYOUT_QUICK:
-		case WM_NAV_ACTION_LAYOUT:
 			if(state->ui_mode==SHELL_MODE_MOBILE)shell_nav_tasks(NULL);
+		break;
+		case WM_NAV_ACTION_LAYOUT:
+			if(state->ui_mode!=SHELL_MODE_MOBILE)break;
+			/* The choice was made in Recents: what was placed is on the screen now. */
+			if(state->mobile_view==SHELL_MOBILE_TASKS)shell_follow_layout(state,navigation.window_id);
+			else shell_nav_tasks(NULL);
 		break;
 	case WM_NAV_ACTION_QUICK:
 		state->quick_follow_id=navigation.window_id;
@@ -5021,6 +5057,7 @@ static void shell_go_home(shell_state*state){
 	}
 	if(state->mobile_view==SHELL_MOBILE_TASKS){
 		if(state->mobile_tasks_exiting)return;
+		shell_task_menu_close(state);
 		if(state->window&&shell_motion_enabled(state)&&
 			(state->mobile_task_content||state->mobile_task_empty)){
 			lv_obj_t*target=state->mobile_task_content?:state->mobile_task_empty;
@@ -6720,6 +6757,254 @@ static const char *shell_task_card_title(lv_obj_t *card)
 	return title ? lv_label_get_text(title) : "App";
 }
 
+typedef enum shell_task_menu_entry{
+	SHELL_TASK_MENU_SPLIT,
+	SHELL_TASK_MENU_FLOAT,
+	SHELL_TASK_MENU_CLOSE,
+	SHELL_TASK_MENU_COUNT,
+}shell_task_menu_entry;
+
+/* The card in that place in Recents: the first child of its row. */
+static lv_obj_t*shell_task_card_at(shell_state*state,size_t index){
+	lv_obj_t*row=state->mobile_task_content?
+		lv_obj_get_child(state->mobile_task_content,(int32_t)index):NULL;
+	return row?lv_obj_get_child(row,0):NULL;
+}
+
+static const shell_task_ref*shell_task_card_ref(lv_obj_t*card){
+	return card?lv_obj_get_user_data(card):NULL;
+}
+
+static size_t shell_task_card_count(shell_state*state){
+	return state->mobile_task_content?lv_obj_get_child_count(state->mobile_task_content):0;
+}
+
+/* Its place, or as many as there are. */
+static size_t shell_task_card_find(shell_state*state,uint32_t id){
+	size_t index=0,count=shell_task_card_count(state);
+	for(;index<count;index++){
+		const shell_task_ref*ref=shell_task_card_ref(shell_task_card_at(state,index));
+		if(ref&&ref->id==id)break;
+	}
+	return index;
+}
+
+static bool shell_task_menu_allows(shell_state*state,const shell_task_ref*ref,size_t entry){
+	size_t count=shell_task_card_count(state);
+	if(entry==SHELL_TASK_MENU_CLOSE)return true;
+	if(entry==SHELL_TASK_MENU_FLOAT)return (ref->flags&WM_WINDOW_FLAG_FLOATS)!=0;
+	if(entry!=SHELL_TASK_MENU_SPLIT||!(ref->flags&WM_WINDOW_FLAG_SPLITS))return false;
+	/* A split takes another application. */
+	for(size_t index=0;index<count;index++){
+		const shell_task_ref*other=shell_task_card_ref(shell_task_card_at(state,index));
+		if(other&&other->id!=ref->id&&(other->flags&WM_WINDOW_FLAG_SPLITS))return true;
+	}
+	return false;
+}
+
+static void shell_task_menu_changed(shell_state*state){
+	state->accessibility_dirty=true;
+	state->accessibility_due_ms=shell_now_ms()+120U;
+}
+
+static void shell_task_menu_close(shell_state*state){
+	if(!state->task_menu)return;
+	lv_obj_delete(state->task_menu);
+	state->task_menu=NULL;
+	state->task_menu_id=0;
+	state->task_menu_birth=0;
+	shell_task_menu_changed(state);
+}
+
+/* The manager has placed the application: its view takes over from Recents, with Home behind it. */
+static int shell_show_placed(shell_state*state,uint32_t id,uint64_t birth,const char*title){
+	if(shell_go_app(state,id,birth,title)<0)return -1;
+	(void)desktop_shell_mobile_mru_note(&state->mobile_mru,id,birth);
+	shell_refresh_mobile_workspace(state);
+	if(state->window)(void)shell_present_blit(state->window);
+	return 0;
+}
+
+/* Recents again without the application at the side, and centred on it. */
+static void shell_split_cancel(shell_state*state){
+	if(!state->split_source_id)return;
+	state->active_window_id=state->split_source_id;
+	state->active_window_birth=state->split_source_birth;
+	state->split_source_id=0;
+	state->split_source_birth=0;
+	shell_refresh_mobile_workspace(state);
+	if(state->window)(void)shell_present_blit(state->window);
+}
+
+static int shell_task_menu_run(shell_state*state,uint32_t id,uint64_t birth,size_t entry){
+	lv_obj_t*card=shell_task_card_at(state,shell_task_card_find(state,id));
+	const shell_task_ref*ref=shell_task_card_ref(card);
+	char title[WINDOW_TITLE_MAX];
+	if(state->mobile_view!=SHELL_MOBILE_TASKS||state->mobile_tasks_exiting||state->split_source_id||
+		!ref||ref->birth!=birth){errno=ENOENT;return -1;}
+	if(!(ref->flags&WM_WINDOW_FLAG_LAYOUTS)||!shell_task_menu_allows(state,ref,entry)){
+		errno=ENOTSUP;
+		return -1;
+	}
+	strlcpy(title,shell_task_card_title(card),sizeof(title));
+	shell_task_menu_close(state);
+	if(entry==SHELL_TASK_MENU_CLOSE)return shell_close_task_id(state,id,birth);
+	if(entry==SHELL_TASK_MENU_FLOAT){
+		if(gui_wm_client_float(state->wm_path,id)<0)return -1;
+		return shell_show_placed(state,id,birth,title);
+	}
+	state->split_source_id=id;
+	state->split_source_birth=birth;
+	shell_refresh_mobile_workspace(state);
+	if(state->window)(void)shell_present_blit(state->window);
+	return 0;
+}
+
+static void shell_task_menu_try(shell_state*state,size_t entry){
+	uint32_t id=state->task_menu_id;
+	if(shell_task_menu_run(state,id,state->task_menu_birth,entry)<0)
+		fprintf(stderr,"desktop-shell: menu of window %u: %s\n",id,strerror(errno));
+}
+
+static void shell_task_menu_event(lv_event_t*event){
+	size_t entry=(size_t)(uintptr_t)lv_event_get_user_data(event);
+	if(entry<SHELL_TASK_MENU_COUNT)shell_task_menu_try(&shell_main,entry);
+	else shell_task_menu_close(&shell_main);
+}
+
+static lv_obj_t*shell_task_menu_panel(shell_state*state){
+	return state->task_menu?lv_obj_get_child(state->task_menu,0):NULL;
+}
+
+/* Marks the item the keys are on. */
+static void shell_task_menu_mark(shell_state*state,size_t entry){
+	lv_obj_t*panel=shell_task_menu_panel(state);
+	state->task_menu_item=entry;
+	for(size_t index=0;panel&&index<SHELL_TASK_MENU_COUNT;index++){
+		lv_obj_t*item=lv_obj_get_child(panel,(int32_t)index);
+		if(index==entry)lv_obj_add_state(item,LV_STATE_FOCUSED);
+		else lv_obj_remove_state(item,LV_STATE_FOCUSED);
+	}
+}
+
+static const char*shell_task_menu_label(size_t entry){
+	return entry==SHELL_TASK_MENU_SPLIT?_("Split screen"):
+		entry==SHELL_TASK_MENU_FLOAT?_("Floating window"):_("Close");
+}
+
+static void shell_task_menu_add(shell_state*state,lv_obj_t*panel,size_t entry,bool allowed){
+	uint32_t dpi=state->prefs.dpi;
+	lv_obj_t*item=lv_obj_create(panel);
+	lv_obj_t*label=lv_label_create(item);
+	lv_obj_set_size(item,LV_PCT(100),(int32_t)shell_prefs_scale(48U,dpi));
+	lv_obj_set_style_bg_opa(item,LV_OPA_TRANSP,0);
+	lv_obj_set_style_border_width(item,0,0);
+	lv_obj_set_style_radius(item,0,0);
+	lv_obj_set_style_pad_ver(item,0,0);
+	lv_obj_set_style_pad_hor(item,(int32_t)shell_prefs_scale(20U,dpi),0);
+	for(lv_state_t mark=LV_STATE_PRESSED;mark;mark=mark==LV_STATE_PRESSED?LV_STATE_FOCUSED:0){
+		lv_obj_set_style_bg_color(item,state->theme.accent,mark);
+		lv_obj_set_style_bg_opa(item,LV_OPA_COVER,mark);
+		lv_obj_set_style_text_color(item,state->theme.accent_text,mark);
+	}
+	lv_obj_set_style_text_color(item,state->theme.foreground,0);
+	lv_obj_set_style_text_font(item,aux_lv_font_normal(),0);
+	shell_harden_chrome(item);
+	lv_label_set_text(label,shell_task_menu_label(entry));
+	lv_obj_align(label,LV_ALIGN_LEFT_MID,0,0);
+	if(allowed)lv_obj_add_event_cb(item,shell_task_menu_event,LV_EVENT_CLICKED,(void*)(uintptr_t)entry);
+	else{
+		lv_obj_add_state(item,LV_STATE_DISABLED);
+		lv_obj_remove_flag(item,LV_OBJ_FLAG_CLICKABLE);
+		lv_obj_set_style_text_opa(label,LV_OPA_40,0);
+	}
+}
+
+/* What a tablet can do with the application of this card, below its title. */
+static bool shell_task_menu_open(shell_state*state,lv_obj_t*card){
+	const shell_task_ref*ref=shell_task_card_ref(card);
+	int32_t margin=(int32_t)shell_prefs_scale(8U,state->prefs.dpi),x,y,right,bottom;
+	lv_obj_t*panel;
+	lv_area_t header;
+	shell_task_menu_close(state);
+	if(!ref||!(ref->flags&WM_WINDOW_FLAG_LAYOUTS)||!state->mobile_tasks_layer||
+		state->split_source_id||state->layout_chooser_mode||
+		state->task_dismissing||state->mobile_tasks_exiting)return false;
+	state->task_menu=lv_obj_create(state->mobile_tasks_layer);
+	lv_obj_set_size(state->task_menu,(int32_t)state->width,(int32_t)state->height);
+	lv_obj_set_style_bg_color(state->task_menu,lv_color_black(),0);
+	lv_obj_set_style_bg_opa(state->task_menu,LV_OPA_30,0);
+	lv_obj_set_style_border_width(state->task_menu,0,0);
+	lv_obj_set_style_radius(state->task_menu,0,0);
+	lv_obj_set_style_pad_all(state->task_menu,0,0);
+	lv_obj_remove_flag(state->task_menu,LV_OBJ_FLAG_GESTURE_BUBBLE);
+	shell_harden_chrome(state->task_menu);
+	/* A tap beside the menu puts it away. */
+	lv_obj_add_event_cb(
+		state->task_menu,shell_task_menu_event,LV_EVENT_CLICKED,(void*)(uintptr_t)SHELL_TASK_MENU_COUNT
+	);
+	panel=lv_obj_create(state->task_menu);
+	lv_obj_set_size(panel,(int32_t)shell_prefs_scale(220U,state->prefs.dpi),LV_SIZE_CONTENT);
+	lv_obj_set_style_bg_color(panel,state->theme.surface,0);
+	lv_obj_set_style_bg_opa(panel,LV_OPA_COVER,0);
+	lv_obj_set_style_border_width(panel,0,0);
+	lv_obj_set_style_shadow_width(panel,0,0);
+	lv_obj_set_style_radius(panel,(int32_t)shell_prefs_scale(12U,state->prefs.dpi),0);
+	lv_obj_set_style_pad_hor(panel,0,0);
+	lv_obj_set_style_pad_ver(panel,margin,0);
+	lv_obj_set_style_pad_row(panel,0,0);
+	lv_obj_set_flex_flow(panel,LV_FLEX_FLOW_COLUMN);
+	shell_harden_chrome(panel);
+	for(size_t entry=0;entry<SHELL_TASK_MENU_COUNT;entry++)
+		shell_task_menu_add(state,panel,entry,shell_task_menu_allows(state,ref,entry));
+	lv_obj_update_layout(state->task_menu);
+	lv_obj_get_coords(lv_obj_get_child(card,0)?:card,&header);
+	right=(int32_t)state->width-margin-lv_obj_get_width(panel);
+	bottom=(int32_t)state->height-(int32_t)state->nav_h-margin-lv_obj_get_height(panel);
+	x=header.x1<right?header.x1:right;
+	y=header.y2+margin<bottom?header.y2+margin:bottom;
+	lv_obj_set_pos(panel,x>margin?x:margin,y>(int32_t)state->status_h?y:(int32_t)state->status_h);
+	state->task_menu_id=ref->id;
+	state->task_menu_birth=ref->birth;
+	state->task_menu_item=SHELL_TASK_MENU_COUNT;
+	shell_task_menu_changed(state);
+	return true;
+}
+
+/* What a card is tapped for: a side of the split, the manager's own choice, or its application. */
+static int shell_pick_task(shell_state*state,uint32_t id,uint64_t birth){
+	lv_obj_t*card=shell_task_card_at(state,shell_task_card_find(state,id));
+	uint32_t source=state->split_source_id;
+	uint64_t source_birth=state->split_source_birth;
+	int saved;
+	if(!source&&state->layout_chooser_mode)return gui_wm_client_choose_layout(
+		state->wm_path,state->layout_chooser_mode,state->layout_chooser_source,id
+	);
+	if(!source)return shell_activate_task_id(id,birth,card?shell_task_card_title(card):NULL);
+	if(card&&!(shell_task_card_ref(card)->flags&WM_WINDOW_FLAG_SPLITS)){errno=ENOTSUP;return -1;}
+	if(gui_wm_client_split(state->wm_path,source,id,0)==0){
+		state->split_source_id=0;
+		state->split_source_birth=0;
+		return shell_show_placed(state,source,source_birth,"App");
+	}
+	saved=errno;
+	shell_split_cancel(state);
+	errno=saved;
+	return -1;
+}
+
+/* A tap on the icon or the title, above the picture. */
+static bool shell_task_title_tapped(lv_obj_t*card){
+	lv_indev_t*indev=lv_indev_active();
+	lv_obj_t*header=lv_obj_get_child(card,0);
+	lv_point_t point;
+	lv_area_t area;
+	if(!indev||!header)return false;
+	lv_indev_get_point(indev,&point);
+	lv_obj_get_coords(header,&area);
+	return point.y<=area.y2;
+}
+
 static void shell_activate_task(lv_event_t*event){
 	if(shell_main.task_drag_suppress_click){
 		shell_main.task_drag_suppress_click=false;
@@ -6728,16 +7013,93 @@ static void shell_activate_task(lv_event_t*event){
 	if(shell_main.task_dismissing||shell_main.mobile_tasks_exiting)return;
 	const shell_task_ref ref=*(const shell_task_ref*)lv_event_get_user_data(event);
 	lv_obj_t*target=lv_event_get_current_target(event);
-	const char*title=shell_task_card_title(target);
-	if(shell_main.layout_chooser_mode){
-		if(gui_wm_client_choose_layout(
-			shell_main.wm_path,shell_main.layout_chooser_mode,
-			shell_main.layout_chooser_source,ref.id
-		)<0)fprintf(stderr,"desktop-shell: choose layout target %u: %s\n",ref.id,strerror(errno));
-		return;
-	}
-	if(shell_activate_task_id(ref.id,ref.birth,title)<0)
+	if(shell_task_title_tapped(target)&&shell_task_menu_open(&shell_main,target))return;
+	if(shell_pick_task(&shell_main,ref.id,ref.birth)<0)
 		fprintf(stderr,"desktop-shell: activate window %u: %s\n",ref.id,strerror(errno));
+}
+
+/* Puts the keys on the card in that place, and the row under them. */
+static void shell_task_key_select(shell_state*state,size_t index){
+	lv_obj_t*card=shell_task_card_at(state,index);
+	lv_obj_t*picture=card?lv_obj_get_child(card,1):NULL;
+	const shell_task_ref*ref=shell_task_card_ref(card);
+	lv_area_t row,area;
+	if(state->task_key_frame)lv_obj_delete(state->task_key_frame);
+	state->task_key_frame=NULL;
+	state->task_key_id=0;
+	if(!picture||!ref)return;
+	state->task_key_id=ref->id;
+	state->task_key_frame=lv_obj_create(picture);
+	lv_obj_set_size(state->task_key_frame,LV_PCT(100),LV_PCT(100));
+	lv_obj_set_pos(state->task_key_frame,0,0);
+	lv_obj_set_style_bg_opa(state->task_key_frame,LV_OPA_TRANSP,0);
+	lv_obj_set_style_radius(state->task_key_frame,lv_obj_get_style_radius(picture,0),0);
+	lv_obj_set_style_border_width(state->task_key_frame,(int32_t)shell_prefs_scale(4U,state->prefs.dpi),0);
+	lv_obj_set_style_border_color(state->task_key_frame,state->theme.accent,0);
+	lv_obj_remove_flag(state->task_key_frame,LV_OBJ_FLAG_CLICKABLE);
+	shell_harden_chrome(state->task_key_frame);
+	lv_obj_update_layout(state->mobile_task_grid);
+	lv_obj_get_coords(state->mobile_task_grid,&row);
+	lv_obj_get_coords(card,&area);
+	lv_obj_scroll_by_bounded(
+		state->mobile_task_grid,(row.x1+row.x2-area.x1-area.x2)/2,0,
+		shell_motion_enabled(state)?LV_ANIM_ON:LV_ANIM_OFF
+	);
+}
+
+static bool shell_task_menu_key(shell_state*state,uint16_t code){
+	lv_obj_t*panel=shell_task_menu_panel(state);
+	size_t entry=state->task_menu_item;
+	bool back=code==KEY_UP;
+	if(code==KEY_ENTER||code==KEY_KPENTER||code==KEY_SPACE){
+		if(entry<SHELL_TASK_MENU_COUNT)shell_task_menu_try(state,entry);
+		return true;
+	}
+	/* Escape and the system's own keys go on as they do without a menu. */
+	if(code!=KEY_DOWN&&code!=KEY_TAB&&!back)return code==KEY_LEFT||code==KEY_RIGHT;
+	for(size_t step=0;step<SHELL_TASK_MENU_COUNT;step++){
+		if(back)entry=entry&&entry<SHELL_TASK_MENU_COUNT?entry-1U:SHELL_TASK_MENU_COUNT-1U;
+		else entry=entry+1U<SHELL_TASK_MENU_COUNT?entry+1U:0;
+		if(!lv_obj_has_state(lv_obj_get_child(panel,(int32_t)entry),LV_STATE_DISABLED))break;
+	}
+	shell_task_menu_mark(state,entry);
+	return true;
+}
+
+/* A tablet's Recents by keyboard; false for a key that has no use there. */
+static bool shell_tasks_key(shell_state*state,uint16_t code){
+	size_t index,count=shell_task_card_count(state);
+	const shell_task_ref*ref;
+	bool menu,step=code==KEY_LEFT||code==KEY_RIGHT||code==KEY_TAB;
+	if(state->ui_mode!=SHELL_MODE_MOBILE||state->mobile_view!=SHELL_MOBILE_TASKS||!count||
+		state->shade_open||state->mobile_tasks_exiting||state->task_dismissing||
+		state->alt_pressed||state->ctrl_pressed||state->meta_pressed)return false;
+	ref=shell_task_card_ref(shell_task_card_at(state,0));
+	if(!ref||!(ref->flags&WM_WINDOW_FLAG_LAYOUTS))return false;
+	if(state->task_menu)return shell_task_menu_key(state,code);
+	menu=code==KEY_DOWN||code==KEY_COMPOSE||(code==KEY_F10&&state->shift_pressed);
+	if(!menu&&!step&&code!=KEY_ENTER&&code!=KEY_KPENTER&&code!=KEY_SPACE)return false;
+	index=state->task_key_id?shell_task_card_find(state,state->task_key_id):count;
+	if(index>=count){
+		/* The first key shows where the keys are. */
+		index=state->active_task<count?state->active_task:0;
+		shell_task_key_select(state,index);
+		if(step)return true;
+	}else if(step){
+		if(code==KEY_LEFT||(code==KEY_TAB&&state->shift_pressed))index=index?index-1U:0;
+		else if(index+1U<count)index++;
+		shell_task_key_select(state,index);
+		return true;
+	}
+	if(menu){
+		if(shell_task_menu_open(state,shell_task_card_at(state,index)))
+			(void)shell_task_menu_key(state,KEY_DOWN);
+		return true;
+	}
+	ref=shell_task_card_ref(shell_task_card_at(state,index));
+	if(ref&&shell_pick_task(state,ref->id,ref->birth)<0)
+		fprintf(stderr,"desktop-shell: activate window by key: %s\n",strerror(errno));
+	return true;
 }
 
 typedef struct shell_taskbar_target{
@@ -6924,6 +7286,17 @@ static void shell_task_card_drag(lv_event_t*event){
 		shell_main.task_drag_last_y=point.y;
 		shell_main.task_drag_last_dy=0;
 		shell_main.task_drag_dy=0;
+		return;
+	}
+	if(code==LV_EVENT_LONG_PRESSED){
+		/* A finger that has moved scrolls the row or closes the application. */
+		if(!shell_main.task_drag_active||shell_main.task_drag_card!=card||shell_main.task_drag_locked||
+			!shell_task_menu_open(&shell_main,card))return;
+		shell_main.task_drag_active=false;
+		shell_main.task_drag_card=NULL;
+		shell_main.task_drag_row=NULL;
+		lv_obj_remove_state(card,LV_STATE_PRESSED);
+		if(indev)lv_indev_wait_release(indev);
 		return;
 	}
 	if(code==LV_EVENT_PRESSING){
@@ -7403,6 +7776,78 @@ out:
 	return good;
 }
 
+#ifdef CONFIG_FULL_SELFTEST
+/* A tablet's Recents: the menu of a card by key, and the choice of another application beside it. */
+static bool shell_mobile_test_task_menu(lv_obj_t*workspace){
+	enum{BOTH=WM_WINDOW_FLAG_LAYOUTS|WM_WINDOW_FLAG_SPLITS|WM_WINDOW_FLAG_FLOATS};
+	struct wm_window_info tasks[]={
+		{.id=1,.birth=1,.width=320,.height=200,.flags=BOTH,.title="First"},
+		{.id=2,.birth=2,.width=320,.height=200,.flags=BOTH|WINDOW_STATE_FOCUSED,.title="Second"},
+		{.id=3,.birth=3,.width=320,.height=200,.flags=WM_WINDOW_FLAG_LAYOUTS,.title="Third"},
+	};
+	shell_state*state=&shell_main;
+	const char*wm_path=state->wm_path;
+	bool good=false;
+	state->wm_path="/desktop/test/no-manager";
+	state->ui_mode=SHELL_MODE_MOBILE;
+	state->mobile_view=SHELL_MOBILE_TASKS;
+	state->width=320;
+	state->height=240;
+	state->prefs.dpi=160;
+	state->mobile_workspace=workspace;
+	shell_test_windows=tasks;
+	shell_test_window_count=ARRAY_SIZE(tasks);
+	shell_test_skip_task_previews=true;
+	shell_build_mobile_tasks(state);
+	if(shell_task_card_count(state)!=3U)goto out;
+	/* What the application cannot do is there, and does nothing. */
+	if(!shell_task_menu_open(state,shell_task_card_at(state,2))||
+		!lv_obj_has_state(lv_obj_get_child(shell_task_menu_panel(state),SHELL_TASK_MENU_SPLIT),LV_STATE_DISABLED)||
+		!lv_obj_has_state(lv_obj_get_child(shell_task_menu_panel(state),SHELL_TASK_MENU_FLOAT),LV_STATE_DISABLED)||
+		lv_obj_has_state(lv_obj_get_child(shell_task_menu_panel(state),SHELL_TASK_MENU_CLOSE),LV_STATE_DISABLED)||
+		shell_task_menu_run(state,3,3,SHELL_TASK_MENU_SPLIT)==0||errno!=ENOTSUP)goto out;
+	shell_nav_back(NULL);
+	if(state->task_menu||state->mobile_view!=SHELL_MOBILE_TASKS)goto out;
+	/* The keys start at the application in front. */
+	if(!shell_tasks_key(state,KEY_COMPOSE)||state->task_menu_id!=2||state->task_menu_item!=SHELL_TASK_MENU_SPLIT||
+		!shell_tasks_key(state,KEY_DOWN)||state->task_menu_item!=SHELL_TASK_MENU_FLOAT||
+		!shell_tasks_key(state,KEY_UP)||state->task_menu_item!=SHELL_TASK_MENU_SPLIT||
+		shell_tasks_key(state,KEY_ESC)||!shell_tasks_key(state,KEY_ENTER))goto out;
+	/* The one that was split is at the side, and the others are left to choose from. */
+	if(state->task_menu||state->split_source_id!=2||shell_task_card_count(state)!=2U||
+		shell_task_card_find(state,2)!=2U||shell_task_menu_open(state,shell_task_card_at(state,0)))goto out;
+	if(shell_pick_task(state,3,3)==0||errno!=ENOTSUP||state->split_source_id!=2)goto out;
+	shell_nav_back(NULL);
+	if(state->split_source_id||shell_task_card_count(state)!=3U||state->active_window_id!=2||
+		state->mobile_view!=SHELL_MOBILE_TASKS)goto out;
+	/* A split the manager does not make leaves Recents as it was. */
+	if(shell_task_menu_run(state,1,1,SHELL_TASK_MENU_SPLIT)<0||state->split_source_id!=1||
+		shell_pick_task(state,2,2)==0||state->split_source_id||shell_task_card_count(state)!=3U||
+		state->mobile_view!=SHELL_MOBILE_TASKS)goto out;
+	/* There is nothing to choose once the application is gone, or is the only one. */
+	if(shell_task_menu_run(state,2,2,SHELL_TASK_MENU_SPLIT)<0)goto out;
+	shell_test_window_count=1;
+	shell_refresh_mobile_workspace(state);
+	if(state->split_source_id||shell_task_card_count(state)!=1U||
+		shell_task_menu_run(state,1,1,SHELL_TASK_MENU_SPLIT)==0||errno!=ENOTSUP)goto out;
+	/* A phone's cards have no menu, and leave the keys alone. */
+	shell_test_window_count=ARRAY_SIZE(tasks);
+	for(size_t index=0;index<ARRAY_SIZE(tasks);index++)tasks[index].flags&=WINDOW_STATE_FOCUSED;
+	shell_refresh_mobile_workspace(state);
+	good=!shell_task_menu_open(state,shell_task_card_at(state,0))&&!state->task_menu&&
+		!shell_tasks_key(state,KEY_DOWN)&&!shell_tasks_key(state,KEY_ENTER);
+out:
+	shell_clear_mobile_tasks_layer(state);
+	state->split_source_id=0;
+	state->wm_path=wm_path;
+	state->mobile_view=SHELL_MOBILE_HOME;
+	shell_test_skip_task_previews=false;
+	shell_test_windows=NULL;
+	shell_test_window_count=0;
+	return good;
+}
+#endif
+
 unsigned desktop_shell_mobile_production_selftest(void){
 	lv_display_t*display;
 	lv_obj_t*screen,*workspace,*grid,*content,*extent,*card,*second,*empty;
@@ -7564,6 +8009,7 @@ unsigned desktop_shell_mobile_production_selftest(void){
 		shell_test_windows=NULL;
 		shell_test_window_count=0;
 	}
+	if(!shell_mobile_test_task_menu(workspace))failures|=131072U;
 #endif
 	{
 		/* The lock screen has the wallpaper behind it, and its gradient again without one. */
@@ -7706,6 +8152,14 @@ static void shell_nav_back(lv_event_t*event){
 	}
 	if(shell_main.mobile_view==SHELL_MOBILE_TASKS){
 		if(shell_main.mobile_tasks_exiting)return;
+		if(shell_main.task_menu){
+			shell_task_menu_close(&shell_main);
+			return;
+		}
+		if(shell_main.split_source_id){
+			shell_split_cancel(&shell_main);
+			return;
+		}
 		if(shell_main.recents_origin_window_id&&shell_main.recents_origin_window_birth){
 			uint32_t id=shell_main.recents_origin_window_id;
 			uint64_t birth=shell_main.recents_origin_window_birth;
@@ -7752,6 +8206,8 @@ static void shell_nav_tasks(lv_event_t*event){
 	shell_main.recents_origin_window_id=from_app?shell_main.active_window_id:0;
 	shell_main.recents_origin_window_birth=from_app?shell_main.active_window_birth:0;
 	shell_main.mobile_tasks_from_app=from_app;
+	shell_main.split_source_id=0;
+	shell_main.split_source_birth=0;
 	if(shell_push_view(&shell_main,SHELL_MOBILE_TASKS)<0){
 		fprintf(stderr,"desktop-shell: mobile history: %s\n",strerror(errno));
 		return;
@@ -8215,6 +8671,7 @@ static int shell_handle_key(shell_state*state,uint16_t code,int32_t value){
 			else desktop=(state->active_desktop+1)%state->desktops.count;
 			return shell_activate_desktop(state,desktop);
 		}
+		if(shell_tasks_key(state,code))return 0;
 		if(code==KEY_MENU||(code==KEY_SPACE&&state->meta_pressed)){
 			if(state->ui_mode==SHELL_MODE_MOBILE)shell_nav_home(NULL);
 			else{
@@ -10981,6 +11438,11 @@ static void shell_clear_mobile_tasks_layer(shell_state*state){
 		lv_obj_delete(state->mobile_tasks_layer);
 		state->mobile_tasks_layer=NULL;
 	}
+	state->task_menu=NULL;
+	state->task_menu_id=0;
+	state->task_menu_birth=0;
+	state->task_key_frame=NULL;
+	state->task_key_id=0;
 	state->late_preview_box=NULL;
 	state->mobile_tasks_signature_valid=false;
 	state->mobile_task_grid=NULL;
@@ -11537,7 +11999,8 @@ static uint64_t shell_mobile_tasks_list_signature(
 	for(i=0;i<count;i++){
 		const struct wm_window_info*w=&windows[i];
 		uint32_t tlen=(uint32_t)strnlen(w->title,sizeof(w->title));
-		uint64_t fields[6]={w->id,w->birth,w->desktop_id,w->width,w->height,tlen};
+		uint64_t fields[7]={w->id,w->birth,w->desktop_id,w->width,w->height,tlen,
+			w->flags&(WM_WINDOW_FLAG_LAYOUTS|WM_WINDOW_FLAG_SPLITS|WM_WINDOW_FLAG_FLOATS)};
 		bytes=(const uint8_t*)fields;
 		for(b=0;b<sizeof(fields);b++)sig=(sig^bytes[b])*UINT64_C(1099511628211);
 		for(b=0;b<tlen;b++)sig=(sig^(uint8_t)w->title[b])*UINT64_C(1099511628211);
@@ -11609,6 +12072,19 @@ static void shell_show_late_preview(shell_state*state){
 	(void)shell_present_blit(state->window);
 }
 
+/* Moves the application that waits for another beside it behind the others; false when either has gone. */
+static bool shell_split_source_last(shell_state*state,struct wm_window_info*windows,size_t count){
+	struct wm_window_info source;
+	size_t index=0;
+	while(index<count&&(windows[index].id!=state->split_source_id||
+		windows[index].birth!=state->split_source_birth))index++;
+	if(index>=count||count<2U)return false;
+	source=windows[index];
+	memmove(&windows[index],&windows[index+1U],(count-index-1U)*sizeof(windows[0]));
+	windows[count-1U]=source;
+	return true;
+}
+
 static bool shell_build_mobile_tasks(shell_state*state){
 	struct wm_window_info*windows=NULL;
 	size_t count=0;
@@ -11622,7 +12098,9 @@ static bool shell_build_mobile_tasks(shell_state*state){
 	 * rounded preview card on a full-screen layer so swipe-up never clips.
 	 */
 	uint32_t preview_full_h = workspace_h * 12U / 20U ?: 1U;
-	uint32_t preview_max_w = state->width * 4U / 5U ?: 1U;
+	uint32_t preview_max_w, row_w=state->width, chooser;
+	lv_obj_t*side=NULL;
+	size_t listed;
 	int32_t header_h = (int32_t)shell_prefs_scale(32U, dpi);
 	int32_t header_gap = (int32_t)shell_prefs_scale(10U, dpi);
 	uint32_t icon_sz = shell_prefs_scale(28U, dpi);
@@ -11648,12 +12126,24 @@ static bool shell_build_mobile_tasks(shell_state*state){
 	}else
 #endif
 	if(shell_list_windows(state->wm_path,&windows,&count)<0)count=0;
-	tasks_sig=shell_mobile_tasks_list_signature(windows,count,state->layout_chooser_mode);
+	listed=count;
+	if(state->split_source_id){
+		if(shell_split_source_last(state,windows,count)){
+			count--;
+			row_w/=2U;
+		}else{
+			state->split_source_id=0;
+			state->split_source_birth=0;
+		}
+	}
+	preview_max_w=row_w*4U/5U?:1U;
+	chooser=state->split_source_id?WM_LAYOUT_MODE_SPLIT:state->layout_chooser_mode;
+	tasks_sig=shell_mobile_tasks_list_signature(windows,listed,chooser);
 	/* Skip rebuilding when only visibility flags flipped (e.g. ShowDesktop hiding the app). */
 	if(!from_test&&!animate&&state->mobile_tasks_signature_valid&&
 		state->mobile_tasks_signature==tasks_sig&&
 		(state->mobile_task_content||state->mobile_task_empty)){
-		shell_mobile_mru_update(state,windows,count);
+		shell_mobile_mru_update(state,windows,listed);
 		free(windows);
 		return false;
 	}
@@ -11683,7 +12173,7 @@ static bool shell_build_mobile_tasks(shell_state*state){
 		shell_set_recents_scrim(state,anim_scrim?LV_OPA_TRANSP:LV_OPA_50);
 		state->mobile_tasks_scrim_anim=anim_scrim;
 	}
-	shell_mobile_mru_update(state,windows,count);
+	shell_mobile_mru_update(state,windows,listed);
 	tasks_parent = lv_obj_get_parent(state->mobile_workspace) ?: state->mobile_workspace;
 	state->mobile_tasks_layer = shell_create_mobile_layer(tasks_parent);
 	lv_obj_set_size(state->mobile_tasks_layer, (int32_t)state->width, (int32_t)state->height);
@@ -11699,8 +12189,16 @@ static bool shell_build_mobile_tasks(shell_state*state){
 		lv_obj_move_foreground(state->shade_scrim);
 	if (state->mobile_shade)
 		lv_obj_move_foreground(state->mobile_shade);
+	if(listed!=count){
+		/* The application that takes this side; a tap on it goes back, as one beside the cards does. */
+		side=shell_create_mobile_layer(state->mobile_tasks_layer);
+		lv_obj_set_size(side,(int32_t)(state->width-row_w),LV_PCT(100));
+		lv_obj_set_flex_flow(side,LV_FLEX_FLOW_ROW);
+		lv_obj_set_flex_align(side,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_CENTER);
+	}
 	grid=lv_obj_create(state->mobile_tasks_layer);
-	lv_obj_set_size(grid,LV_PCT(100),LV_PCT(100));
+	lv_obj_set_size(grid,side?(int32_t)row_w:LV_PCT(100),LV_PCT(100));
+	if(side)lv_obj_align(grid,LV_ALIGN_TOP_RIGHT,0,0);
 	lv_obj_set_style_bg_opa(grid,LV_OPA_TRANSP,0);
 	lv_obj_set_style_border_width(grid,0,0);
 	lv_obj_set_style_pad_hor(grid, edge, 0);
@@ -11732,19 +12230,19 @@ static bool shell_build_mobile_tasks(shell_state*state){
 	}
 	state->mobile_task_content=content;
 	state->mobile_task_scroll_extent=extent;
-	if(state->layout_chooser_mode){
-		lv_obj_t*chooser=lv_label_create(state->mobile_tasks_layer);
-		lv_label_set_text(chooser,
-			state->layout_chooser_mode==WM_LAYOUT_MODE_FLOAT?
+	if(chooser){
+		lv_obj_t*hint=lv_label_create(state->mobile_tasks_layer);
+		lv_label_set_text(hint,
+			chooser==WM_LAYOUT_MODE_FLOAT?
 				_("Choose an app to float"):
-			state->layout_chooser_mode==WM_LAYOUT_MODE_QUICK?
+			chooser==WM_LAYOUT_MODE_QUICK?
 				_("Choose an app to switch to"):
 				_("Choose an app for split screen"));
-		lv_obj_align(chooser, LV_ALIGN_TOP_MID, 0,
+		lv_obj_align(hint, LV_ALIGN_TOP_MID, 0,
 			     (int32_t)(state->status_h + shell_prefs_scale(8, dpi)));
-		lv_obj_set_style_text_color(chooser, lv_color_white(), 0);
-		lv_obj_set_style_text_font(chooser,aux_lv_font_normal(),0);
-		lv_obj_move_foreground(chooser);
+		lv_obj_set_style_text_color(hint, lv_color_white(), 0);
+		lv_obj_set_style_text_font(hint,aux_lv_font_normal(),0);
+		lv_obj_move_foreground(hint);
 	}
 	lv_obj_set_flex_align(grid,LV_FLEX_ALIGN_START,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_CENTER);
 	lv_obj_set_scroll_dir(grid,LV_DIR_HOR);
@@ -11760,13 +12258,14 @@ static bool shell_build_mobile_tasks(shell_state*state){
 	state->active_window_id=0;
 	state->active_title[0]=0;
 	desktop_shell_task_preview_cache_begin(&state->task_previews);
-	for(size_t index=0;index<count;index++){
+	for(size_t index=0;index<listed;index++){
+		bool aside=index>=count;
 		uint32_t source_w=windows[index].width?windows[index].width:state->width;
 		uint32_t source_h = windows[index].height ? windows[index].height : workspace_h;
 		uint32_t card_source_h = source_h;
 		uint32_t preview_w=1U,preview_h=1U;
 		desktop_shell_task_preview*preview;
-		lv_obj_t*task_row=lv_obj_create(content?:grid);
+		lv_obj_t*task_row=lv_obj_create(aside?side:content?:grid);
 		lv_obj_t*card=lv_obj_create(task_row);
 		lv_obj_t *header = lv_obj_create(card);
 		lv_obj_t *preview_box = lv_obj_create(card);
@@ -11779,9 +12278,11 @@ static bool shell_build_mobile_tasks(shell_state*state){
 		(void)desktop_shell_task_preview_size(
 			source_w, card_source_h, preview_max_w, preview_full_h,
 			&preview_w, &preview_h);
-		last_w = (int32_t)preview_w;
-		if(!index)first_w=last_w;
-		total_content_w+=last_w+(index?card_gap:0);
+		if(!aside){
+			last_w = (int32_t)preview_w;
+			if(!index)first_w=last_w;
+			total_content_w+=last_w+(index?card_gap:0);
+		}
 		preview=NULL;
 		#ifdef CONFIG_FULL_SELFTEST
 		if(!shell_test_skip_task_previews)
@@ -11802,7 +12303,7 @@ static bool shell_build_mobile_tasks(shell_state*state){
 			state->late_preview_shown=preview?preview->pixels:NULL;
 		}
 		}
-		lv_obj_set_size(task_row,last_w,LV_SIZE_CONTENT);
+		lv_obj_set_size(task_row,(int32_t)preview_w,LV_SIZE_CONTENT);
 		lv_obj_set_style_bg_opa(task_row,LV_OPA_TRANSP,0);
 		lv_obj_set_style_border_width(task_row,0,0);
 		lv_obj_set_style_pad_all(task_row,0,0);
@@ -11826,8 +12327,14 @@ static bool shell_build_mobile_tasks(shell_state*state){
 				      LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
 		lv_obj_set_style_pad_row(card, header_gap, 0);
 		shell_harden_chrome(card);
-		lv_obj_add_flag(card, LV_OBJ_FLAG_CLICKABLE);
-		shell_task_ref *card_ref = shell_task_ref_attach(card, &windows[index]);
+		if (aside)
+			lv_obj_remove_flag(card, LV_OBJ_FLAG_CLICKABLE);
+		else
+			lv_obj_add_flag(card, LV_OBJ_FLAG_CLICKABLE);
+		shell_task_ref *card_ref = aside ? NULL : shell_task_ref_attach(card, &windows[index]);
+		/* One that cannot stand beside another is no choice. */
+		if (side && !(windows[index].flags & WM_WINDOW_FLAG_SPLITS))
+			lv_obj_set_style_opa(card, LV_OPA_40, 0);
 
 		lv_obj_set_size(header, (int32_t)preview_w, header_h);
 		lv_obj_set_style_bg_opa(header, LV_OPA_TRANSP, 0);
@@ -11849,6 +12356,14 @@ static bool shell_build_mobile_tasks(shell_state*state){
 		lv_obj_set_style_text_font(title, aux_lv_font_normal(), 0);
 		lv_obj_set_style_text_color(title, lv_color_white(), 0);
 		lv_obj_remove_flag(title, LV_OBJ_FLAG_CLICKABLE);
+		/* Says that a tap up here opens a menu. */
+		if (!chooser && (windows[index].flags & WM_WINDOW_FLAG_LAYOUTS)) {
+			lv_obj_t *more = lv_label_create(header);
+
+			lv_label_set_text(more, LV_SYMBOL_DOWN);
+			lv_obj_set_style_text_font(more, aux_lv_font_normal(), 0);
+			lv_obj_set_style_text_color(more, lv_color_white(), 0);
+		}
 		lv_obj_set_size(preview_box, (int32_t)preview_w, (int32_t)preview_h);
 		lv_obj_set_style_bg_color(preview_box, state->theme.surface, 0);
 		lv_obj_set_style_bg_opa(preview_box, LV_OPA_COVER, 0);
@@ -11871,6 +12386,7 @@ static bool shell_build_mobile_tasks(shell_state*state){
 			lv_obj_add_event_cb(card,shell_task_card_drag,LV_EVENT_PRESSING,card_ref);
 			lv_obj_add_event_cb(card,shell_task_card_drag,LV_EVENT_RELEASED,card_ref);
 			lv_obj_add_event_cb(card,shell_task_card_drag,LV_EVENT_PRESS_LOST,card_ref);
+			lv_obj_add_event_cb(card,shell_task_card_drag,LV_EVENT_LONG_PRESSED,card_ref);
 			lv_obj_add_event_cb(card,shell_task_card_gesture,LV_EVENT_GESTURE,card_ref);
 		}
 	}
@@ -11932,7 +12448,7 @@ static bool shell_build_mobile_tasks(shell_state*state){
 		state->active_window_birth=active->birth;
 	}
 	if(count){
-		int32_t width=lv_obj_get_content_width(state->mobile_workspace);
+		int32_t width=side?(int32_t)row_w:lv_obj_get_content_width(state->mobile_workspace);
 		lv_obj_t*active_snap=NULL;
 		lv_obj_set_style_pad_left(grid,first_w<width-edge*2?(width-first_w)/2:edge,0);
 		lv_obj_set_style_pad_right(grid,last_w<width-edge*2?(width-last_w)/2:edge,0);
@@ -14056,6 +14572,33 @@ static gui_rect shell_mobile_nav_rect(shell_state*state,size_t index){
 	};
 }
 
+static int shell_publish_task_menu_accessibility(
+	shell_state*state,desktop_shell_production_accessibility_surface_kind surface,uint32_t actions
+){
+	lv_obj_t*panel=shell_task_menu_panel(state);
+	if(!panel)return 0;
+	if(shell_accessibility_control(
+		state,surface,DESKTOP_SHELL_PRODUCTION_TASK_MENU_ID,
+		DESKTOP_SHELL_PRODUCTION_MOBILE_WORKSPACE_ID,GUI_ACCESSIBILITY_ROLE_MENU,
+		shell_accessibility_object_rect(panel),"Options",NULL,NULL,0,0,
+		GUI_ACCESSIBILITY_ACTION_COUNT,DESKTOP_SHELL_PRODUCTION_COMMAND_NONE,0
+	)<0)return -1;
+	for(size_t entry=0;entry<SHELL_TASK_MENU_COUNT;entry++){
+		lv_obj_t*item=lv_obj_get_child(panel,(int32_t)entry);
+		bool allowed=!lv_obj_has_state(item,LV_STATE_DISABLED);
+		if(shell_accessibility_control_bound(
+			state,surface,DESKTOP_SHELL_PRODUCTION_TASK_MENU_ID+1U+entry,
+			DESKTOP_SHELL_PRODUCTION_TASK_MENU_ID,GUI_ACCESSIBILITY_ROLE_MENU_ITEM,
+			shell_accessibility_object_rect(item),shell_task_menu_label(entry),NULL,NULL,
+			allowed?0:GUI_ACCESSIBILITY_STATE_DISABLED,allowed?actions:0,
+			allowed?GUI_ACCESSIBILITY_ACTION_ACTIVATE:GUI_ACCESSIBILITY_ACTION_COUNT,
+			allowed?DESKTOP_SHELL_PRODUCTION_COMMAND_TASK_MENU_ITEM:DESKTOP_SHELL_PRODUCTION_COMMAND_NONE,
+			entry,state->task_menu_birth
+		)<0)return -1;
+	}
+	return 0;
+}
+
 static int shell_publish_mobile_workspace_accessibility(shell_state*state){
 	const desktop_shell_production_accessibility_surface_kind surface=
 		DESKTOP_SHELL_PRODUCTION_ACCESSIBILITY_MAIN;
@@ -14169,8 +14712,16 @@ static int shell_publish_mobile_workspace_accessibility(shell_state*state){
 				focus_activate,GUI_ACCESSIBILITY_ACTION_ACTIVATE,
 				DESKTOP_SHELL_PRODUCTION_COMMAND_CLOSE_TASK,id,ref->birth
 			)<0)return -1;
+			if((ref->flags&WM_WINDOW_FLAG_LAYOUTS)&&!state->split_source_id&&shell_accessibility_control_bound(
+				state,surface,desktop_shell_production_accessibility_task_menu_id(id),
+				desktop_shell_production_accessibility_task_id(id),
+				GUI_ACCESSIBILITY_ROLE_BUTTON,shell_accessibility_object_rect(lv_obj_get_child(card,0)),
+				"Options",NULL,task_title,id==state->task_menu_id?GUI_ACCESSIBILITY_STATE_EXPANDED:0,
+				focus_activate,GUI_ACCESSIBILITY_ACTION_ACTIVATE,
+				DESKTOP_SHELL_PRODUCTION_COMMAND_TASK_MENU,id,ref->birth
+			)<0)return -1;
 		}
-		return 0;
+		return shell_publish_task_menu_accessibility(state,surface,focus_activate);
 	}
 	return 0;
 }
@@ -14443,7 +14994,17 @@ static int shell_execute_accessibility_command(
 		);
 		return 0;
 	case DESKTOP_SHELL_PRODUCTION_COMMAND_ACTIVATE_TASK:
+		if(state->ui_mode==SHELL_MODE_MOBILE&&state->mobile_view==SHELL_MOBILE_TASKS&&state->split_source_id)
+			return shell_pick_task(state,(uint32_t)command->value,command->birth);
 		return shell_activate_task_id((uint32_t)command->value,command->birth,NULL);
+	case DESKTOP_SHELL_PRODUCTION_COMMAND_TASK_MENU:
+		if(shell_task_menu_open(
+			state,shell_task_card_at(state,shell_task_card_find(state,(uint32_t)command->value))
+		))return 0;
+		errno=ENOENT;
+		return -1;
+	case DESKTOP_SHELL_PRODUCTION_COMMAND_TASK_MENU_ITEM:
+		return shell_task_menu_run(state,state->task_menu_id,command->birth,index);
 	case DESKTOP_SHELL_PRODUCTION_COMMAND_TASKBAR_APP:
 		if(command->value>=state->apps.count){errno=ENOENT;return -1;}
 		shell_launch_taskbar_app(state->apps.items[command->value].program);

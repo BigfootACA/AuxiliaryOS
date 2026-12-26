@@ -394,6 +394,10 @@ uint64_t desktop_shell_production_accessibility_task_close_id(uint32_t id){
 	return DESKTOP_SHELL_PRODUCTION_TASK_CLOSE_BASE+(uint64_t)id;
 }
 
+uint64_t desktop_shell_production_accessibility_task_menu_id(uint32_t id){
+	return DESKTOP_SHELL_PRODUCTION_TASK_MENU_BASE+(uint64_t)id;
+}
+
 uint64_t desktop_shell_production_accessibility_notification_action_id(
 	uint32_t id,uint32_t action_index
 ){

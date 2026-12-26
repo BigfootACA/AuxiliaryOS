@@ -119,6 +119,22 @@ msgid "No open applications"
 msgstr "没有打开的应用"
 
 #: user/desktop-shell/lvgl-main.c
+msgid "Split screen"
+msgstr "分屏"
+
+#: user/desktop-shell/lvgl-main.c
+msgid "Floating window"
+msgstr "浮动窗口"
+
+#: user/desktop-shell/lvgl-main.c
+msgid "Close"
+msgstr "关闭"
+
+#: user/desktop-shell/lvgl-main.c
+msgid "Choose an app for split screen"
+msgstr "选择一个应用来分屏"
+
+#: user/desktop-shell/lvgl-main.c
 msgid "Apps"
 msgstr "应用"
 

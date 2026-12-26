@@ -42,6 +42,8 @@
 #define DESKTOP_SHELL_PRODUCTION_MOBILE_CLEAR_ID UINT64_C(29)
 #define DESKTOP_SHELL_PRODUCTION_MOBILE_CURRENT_APP_ID UINT64_C(30)
 #define DESKTOP_SHELL_PRODUCTION_SESSION_ID UINT64_C(31)
+/* Its items follow, in their order. */
+#define DESKTOP_SHELL_PRODUCTION_TASK_MENU_ID UINT64_C(32)
 
 #define DESKTOP_SHELL_PRODUCTION_LAUNCHER_ROOT_ID UINT64_C(0x100)
 #define DESKTOP_SHELL_PRODUCTION_LAUNCHER_WINDOW_ID UINT64_C(0x101)
@@ -60,6 +62,7 @@
 #define DESKTOP_SHELL_PRODUCTION_NOTIFICATION_CLOSE_BASE UINT64_C(0x0070000000000000)
 #define DESKTOP_SHELL_PRODUCTION_NOTIFICATION_ACTION_BASE UINT64_C(0x0080000000000000)
 #define DESKTOP_SHELL_PRODUCTION_TASKBAR_APP_BASE UINT64_C(0x0090000000000000)
+#define DESKTOP_SHELL_PRODUCTION_TASK_MENU_BASE UINT64_C(0x00a0000000000000)
 
 typedef enum desktop_shell_production_accessibility_surface_kind desktop_shell_production_accessibility_surface_kind;
 typedef enum desktop_shell_production_accessibility_command_kind desktop_shell_production_accessibility_command_kind;
@@ -104,6 +107,8 @@ enum desktop_shell_production_accessibility_command_kind{
 	DESKTOP_SHELL_PRODUCTION_COMMAND_CLEAR_NOTIFICATIONS,
 	DESKTOP_SHELL_PRODUCTION_COMMAND_DISMISS_NOTIFICATION,
 	DESKTOP_SHELL_PRODUCTION_COMMAND_ACTIVATE_NOTIFICATION_ACTION,
+	DESKTOP_SHELL_PRODUCTION_COMMAND_TASK_MENU,
+	DESKTOP_SHELL_PRODUCTION_COMMAND_TASK_MENU_ITEM,
 	DESKTOP_SHELL_PRODUCTION_COMMAND_SHOW_SESSION_MENU,
 };
 
@@ -202,6 +207,7 @@ extern uint64_t desktop_shell_production_accessibility_app_id(size_t index);
 extern uint64_t desktop_shell_production_accessibility_task_id(uint32_t id);
 extern uint64_t desktop_shell_production_accessibility_taskbar_app_id(size_t index);
 extern uint64_t desktop_shell_production_accessibility_task_close_id(uint32_t id);
+extern uint64_t desktop_shell_production_accessibility_task_menu_id(uint32_t id);
 extern uint64_t desktop_shell_production_accessibility_notification_action_id(
 	uint32_t id,uint32_t action_index
 );
