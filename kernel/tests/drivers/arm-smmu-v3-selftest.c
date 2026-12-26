@@ -46,10 +46,9 @@ static uint32_t smmuv3_test_read32(void*context,uint32_t reg){
 		registers=test->regs+reg/sizeof(uint32_t);
 	else return 0;
 	if(reg==SMMUV3_CMDQ_CONS&&test->cons_bad)return test->bad_cons;
-	if(reg==SMMUV3_CMDQ_CONS&&test->inject_illegal){
-		test->inject_illegal=false;
+	/* The field stays after the error is acknowledged, as it may in hardware. */
+	if(reg==SMMUV3_CMDQ_CONS&&test->inject_illegal)
 		return *registers|(SMMUV3_CMDQ_ERR_ILLEGAL<<24);
-	}
 	return *registers;
 }
 
@@ -322,6 +321,28 @@ out:
 	return r;
 }
 
+/* With CMDQ_ERR inactive the ERR field says nothing: queued commands stay. */
+static int smmuv3_test_stale_cons_error(void){
+	device dev={0};
+	smmuv3_hw hw;
+	uint64_t*entry;
+	uint64_t first=SMMUV3_CMDQ_OP_TLBI_NH_ASID|(UINT64_C(1)<<48);
+	uint64_t second=SMMUV3_CMDQ_OP_TLBI_NH_ASID|(UINT64_C(2)<<48);
+	int r=EIO;
+	smmuv3_test_init(&smmuv3_test,&hw,&dev);
+	if(smmuv3_queue_alloc(&hw,&hw.cmdq,3U,SMMUV3_CMDQ_ENT_DWORDS))goto out;
+	smmuv3_test.hold_consumer=true;
+	smmuv3_test.inject_illegal=true;
+	if(smmuv3_command(&hw,first,0,false)||smmuv3_command(&hw,second,0,false))goto out;
+	entry=hw.cmdq.base;
+	if(entry[0]!=first||entry[SMMUV3_CMDQ_ENT_DWORDS]!=second)goto out;
+	r=0;
+out:
+	smmuv3_queue_free(&hw,&hw.cmdq);
+	if(smmuv3_test.active_allocations)r=EIO;
+	return r;
+}
+
 /* A command error's interrupt: with the queue free it recovers it, else it leaves that to who has it. */
 static int smmuv3_test_error_interrupt(void){
 	device dev={0};
@@ -341,7 +362,10 @@ static int smmuv3_test_error_interrupt(void){
 	if(spinlock_trylock(&hw.cmd_lock))goto out;
 	*error=0;
 	if(!smmuv3_irq(0,&hw)||*consumer!=1U||!spinlock_trylock(&hw.cmd_lock))goto out;
+	/* Left active for the holder to see. */
+	if(smmuv3_test.regs[SMMUV3_GERRORN/sizeof(uint32_t)]!=SMMUV3_GERROR_CMDQ_ERR)goto out;
 	spinlock_unlock(&hw.cmd_lock);
+	if(!smmuv3_irq(0,&hw)||smmuv3_test.regs[SMMUV3_GERRORN/sizeof(uint32_t)])goto out;
 	r=0;
 out:
 	smmuv3_queue_free(&hw,&hw.cmdq);
@@ -677,6 +701,7 @@ static int arm_smmu_v3_selftest(void){
 	CHECK(smmuv3_test_queue_math(),"queue wrap, full/empty state and overflow phase");
 	CHECK(smmuv3_test_cmdq_recovery(),"illegal command replacement advances the queue");
 	CHECK(smmuv3_test_error_interrupt(),"a command error's interrupt takes and returns the queue");
+	CHECK(smmuv3_test_stale_cons_error(),"a stale CONS.ERR leaves queued commands alone");
 	if(smmuv3_test_has_two_cpus()){
 		CHECK(smmuv3_test_two_syncs(0U),"two syncs in flight each complete at their own position");
 		CHECK(smmuv3_test_two_syncs(14U),"two syncs in flight across the ring's wrap");

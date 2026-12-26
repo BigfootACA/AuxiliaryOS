@@ -183,6 +183,13 @@ bool smmuv3_cmdq_recover_locked(smmuv3_hw*hw,uint32_t raw_cons){
 	uint32_t active,gerror,gerrorn;
 	uint64_t*entry;
 	if(!error)return false;
+	/* ERR keeps no meaning once CMDQ_ERR is inactive: it may still read as the last one. */
+	gerror=smmuv3_read(hw,SMMUV3_GERROR);
+	gerrorn=smmuv3_read(hw,SMMUV3_GERRORN);
+	if(!((gerror^gerrorn)&SMMUV3_GERROR_CMDQ_ERR))return false;
+	/* The SMMU has stopped, so CONS now names the command at fault. */
+	raw_cons=smmuv3_read(hw,SMMUV3_CMDQ_CONS);
+	error=(raw_cons&SMMUV3_CMDQ_CONS_ERR)>>24;
 	entry=queue->base+(raw_cons&(smmuv3_queue_entries(queue)-1U))*queue->entry_dwords;
 	if(error==SMMUV3_CMDQ_ERR_ABORT)dev_warn(hw->dev,"command queue fetch aborted; retrying");
 	else if(error==SMMUV3_CMDQ_ERR_ATC_TIMEOUT)dev_warn(hw->dev,"command queue ATC invalidation timed out; retrying");

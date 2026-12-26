@@ -467,15 +467,19 @@ bool smmuv3_irq(unsigned irq,void*arg){
 	gerrorn=smmuv3_read(hw,SMMUV3_GERRORN);
 	active=(gerror^gerrorn)&SMMUV3_GERROR_ERR_MASK;
 	if(active){
-		bool recovered=false;
+		bool recovered=false,busy=false;
 		dev_error(hw->dev,"global error %#x",active);
 		handled=true;
-		if((active&SMMUV3_GERROR_CMDQ_ERR)&&spinlock_trylock(&hw->cmd_lock)==0){
-			raw_cons=smmuv3_read(hw,SMMUV3_CMDQ_CONS);
-			recovered=smmuv3_cmdq_recover_locked(hw,raw_cons);
-			spinlock_unlock(&hw->cmd_lock);
+		if(active&SMMUV3_GERROR_CMDQ_ERR){
+			if(spinlock_trylock(&hw->cmd_lock)==0){
+				raw_cons=smmuv3_read(hw,SMMUV3_CMDQ_CONS);
+				recovered=smmuv3_cmdq_recover_locked(hw,raw_cons);
+				spinlock_unlock(&hw->cmd_lock);
+			}else busy=true;
 		}
-		if(!recovered)smmuv3_write(hw,SMMUV3_GERRORN,gerror);
+		/* Who has the queue recovers it at its next look at CONS, and only an
+		 * active CMDQ_ERR tells it to: that acknowledges the other errors too. */
+		if(!recovered&&!busy)smmuv3_write(hw,SMMUV3_GERRORN,gerror);
 		if(active&SMMUV3_GERROR_SFM_ERR){
 			dev_error(hw->dev,"SMMU entered service failure mode");
 			smmuv3_write(hw,SMMUV3_IRQ_CTRL,0);
