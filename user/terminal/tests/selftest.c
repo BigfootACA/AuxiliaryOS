@@ -47,6 +47,7 @@ struct terminal_mock{
 	unsigned titles;
 	unsigned spawns;
 	unsigned serial_opens;
+	int serial_error;
 	char serial_path[TERMINAL_SERIAL_PATH_MAX];
 	unsigned serial_baud;
 	unsigned resizes;
@@ -468,6 +469,10 @@ static int mock_open_serial(
 	terminal_mock*state=opaque;
 	if(!terminal_serial_port_valid(path)||!terminal_serial_baud_valid(baud)){
 		errno=EINVAL;
+		return -1;
+	}
+	if(state->serial_error){
+		errno=state->serial_error;
 		return -1;
 	}
 	state->serial_opens++;
@@ -959,7 +964,24 @@ static void test_runtime(void){
 				"the serial action opens a port and baud dialog");
 			mock_queue_key(KEY_ESC,1);
 			check(test_step()==1&&!ui.serial_dialog,"Escape dismisses the serial dialog");
+			lv_obj_send_event(ui.serial_action,LV_EVENT_CLICKED,NULL);
+			check(ui.serial_dialog!=NULL,"the serial action opens the dialog again");
+			/* As a click beside it does. */
+			if(ui.serial_dialog)lv_msgbox_close(ui.serial_dialog);
+			check(!ui.serial_dialog&&!ui.serial_port&&!ui.serial_baud&&!ui.serial_error,
+				"a dialog that goes by itself leaves no pointer to it");
 		}
+	}
+	{
+		unsigned closes=mock.pty_closes;
+		size_t signals=mock.signal_count;
+		mock.serial_error=ENOENT;
+		errno=0;
+		check(terminal_app_open_serial(app,"/dev/ttyS9",9600)<0&&errno==ENOENT&&
+			app->running&&app->child_running&&!app->serial_mode&&
+			mock.pty_closes==closes&&mock.signal_count==signals,
+			"a port that does not open leaves the running shell alone");
+		mock.serial_error=0;
 	}
 	check(terminal_accessibility_build(app)==0&&
 		app->accessibility_tree.count==4&&

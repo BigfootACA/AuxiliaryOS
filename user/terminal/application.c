@@ -156,8 +156,9 @@ int terminal_app_open_serial(terminal_app*app,const char*path,unsigned baud){
 	int fd=-1;
 	if(!app||!app->initialized||!terminal_serial_port_valid(path)||
 	   !terminal_serial_baud_valid(baud)){errno=EINVAL;return -1;}
-	(void)terminal_stop_session(app);
+	/* A port that does not open leaves the running session as it is. */
 	if(app->backend->open_serial(app->backend_opaque,path,baud,&fd)<0)return -1;
+	(void)terminal_stop_session(app);
 	app->pty_fd=fd;
 	app->serial_mode=true;
 	app->running=true;

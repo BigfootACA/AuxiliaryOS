@@ -613,12 +613,7 @@ static void terminal_build_search(terminal_ui*ui){
 }
 
 static void terminal_serial_dialog_close(terminal_ui*ui){
-	if(!ui->serial_dialog)return;
 	aux_m3_dialog_close(ui->serial_dialog);
-	ui->serial_dialog=NULL;
-	ui->serial_port=NULL;
-	ui->serial_baud=NULL;
-	ui->serial_error=NULL;
 }
 
 static void terminal_serial_cancel(lv_event_t*event){
@@ -664,11 +659,12 @@ static void terminal_serial_dialog_open(terminal_ui*ui){
 	lv_obj_t*field,*button,*label;
 	if(ui->serial_dialog)return;
 	terminal_serial_settings_load(&settings);
-	ui->serial_dialog=aux_m3_dialog(ui->screen,_("Open serial port"),NULL);
+	if(!aux_m3_hold(&ui->serial_dialog,
+		aux_m3_dialog(ui->screen,_("Open serial port"),NULL)))return;
 	/* The dialog floats over the grid; it must not take a flex slot from it. */
 	lv_obj_add_flag(ui->serial_dialog,LV_OBJ_FLAG_IGNORE_LAYOUT);
 	field=aux_m3_text_field(ui->serial_dialog,_("Serial port"),TERMINAL_SERIAL_PORT_DEFAULT);
-	ui->serial_port=aux_m3_text_field_input(field);
+	aux_m3_hold(&ui->serial_port,aux_m3_text_field_input(field));
 	lv_textarea_set_text(ui->serial_port,settings.port);
 	(void)aux_lv_set_accessible_name(ui->serial_port,_("Serial port"));
 	ports=malloc(32U*TERMINAL_SERIAL_PATH_MAX);
@@ -690,7 +686,7 @@ static void terminal_serial_dialog_open(terminal_ui*ui){
 	}
 	label=aux_m3_text(ui->serial_dialog,AUX_M3_TEXT_BODY_SMALL,_("Baud rate"));
 	aux_m3_text_set_variant(label);
-	ui->serial_baud=lv_dropdown_create(ui->serial_dialog);
+	aux_m3_hold(&ui->serial_baud,lv_dropdown_create(ui->serial_dialog));
 	options[0]=0,used=0;
 	for(size_t index=0;index<terminal_serial_baud_count;index++){
 		int written=snprintf(
@@ -706,7 +702,8 @@ static void terminal_serial_dialog_open(terminal_ui*ui){
 			lv_dropdown_set_selected(ui->serial_baud,(uint32_t)index);
 	lv_obj_set_width(ui->serial_baud,LV_PCT(100));
 	(void)aux_lv_set_accessible_name(ui->serial_baud,_("Baud rate"));
-	ui->serial_error=aux_m3_text(ui->serial_dialog,AUX_M3_TEXT_BODY_SMALL,"");
+	aux_m3_hold(&ui->serial_error,
+		aux_m3_text(ui->serial_dialog,AUX_M3_TEXT_BODY_SMALL,""));
 	lv_obj_set_style_text_color(ui->serial_error,aux_m3_scheme_current()->error,0);
 	lv_obj_set_width(ui->serial_error, LV_PCT(100));
 	lv_label_set_long_mode(ui->serial_error, LV_LABEL_LONG_WRAP);
