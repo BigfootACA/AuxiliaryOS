@@ -8291,10 +8291,10 @@ static uint64_t shell_handheld_next_input_sequence(shell_state*state);
 
 static uint64_t shell_evdev_timestamp_ms(const struct input_event*event){
 	uint64_t seconds,milliseconds;
-	if(!event||event->time.tv_sec<0||event->time.tv_usec<0)return 0;
-	seconds=(uint64_t)event->time.tv_sec;
+	if(!event||event->input_event_sec<0||event->input_event_usec<0)return 0;
+	seconds=(uint64_t)event->input_event_sec;
 	if(seconds>UINT64_MAX/1000U)return 0;
-	milliseconds=seconds*1000U+(uint64_t)event->time.tv_usec/1000U;
+	milliseconds=seconds*1000U+(uint64_t)event->input_event_usec/1000U;
 	return milliseconds;
 }
 

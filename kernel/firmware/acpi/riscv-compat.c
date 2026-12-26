@@ -51,3 +51,4 @@ bool acpi_dt_find_reserved_region(const void*fdt,const char*name,const char*comp
 void dsdt_add_properties(aml_bytes*device,const aml_bytes*properties,size_t count){(void)device;(void)properties;(void)count;}
 bool dsdt_add_reserved_region_property(aml_bytes*properties,const void*fdt,const char*key,const char*name,const char*compatible){(void)properties;(void)fdt;(void)key;(void)name;(void)compatible;return false;}
 size_t dsdt_add_standard_properties(aml_bytes*properties,const void*fdt,int node){(void)properties;(void)fdt;(void)node;return 0;}
+dsdt_hid dsdt_soc_hid(const void*fdt,const char*hid){(void)fdt;(void)hid;return (dsdt_hid){0};}

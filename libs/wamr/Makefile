@@ -1,12 +1,14 @@
 # SPDX-License-Identifier: LGPL-3.0-or-later
 include $(TOPDIR)/libs/wamr/sources.mk
-ifneq ($(filter arm64 x86_64 riscv64 riscv32,$(ARCH)),)
+ifneq ($(filter arm arm64 x86_64 riscv64 riscv32,$(ARCH)),)
 script-wasm := wasm
 script-wasm-libs := $(O)/libs/wamr.a
 target-libs-wamr := $(addprefix $(O)/libs/wamr/,$(addsuffix .o,$(wamr-sources)))
 ifneq ($(filter riscv64 riscv32,$(ARCH)),)
 target-libs-wamr += $(O)/libs/wamr/upstream/core/iwasm/common/arch/invokeNative_riscv.S.o
 target-asm-flags-libs-wamr += $(if $(filter riscv64,$(ARCH)),-march=rv64gc -mabi=lp64d,-march=rv32gc -mabi=ilp32d)
+else ifeq ($(ARCH),arm)
+target-libs-wamr += $(O)/libs/wamr/upstream/core/iwasm/common/arch/invokeNative_general.c.o
 else
 wamr-native-arch := $(if $(filter arm64,$(ARCH)),aarch64,em64)
 target-libs-wamr += $(O)/libs/wamr/upstream/core/iwasm/common/arch/invokeNative_$(wamr-native-arch).s.o

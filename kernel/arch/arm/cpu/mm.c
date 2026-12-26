@@ -17,6 +17,7 @@
 #include<platform.h>
 #include<kernel/core/log.h>
 #include<kernel/mm/memory.h>
+#include<kernel/mm/unusable.h>
 #include<kernel/core/kernel.h>
 #include<kernel/core/sections.h>
 #include<mmu.h>
@@ -122,6 +123,10 @@ int mm_map_virt_to_phy(
 		(virt<VIRT_MEMORY_START&&end>VIRT_MEMORY_START)
 	))RET(ERANGE);
 	if(unlikely(!table))RET(ERANGE);
+	if((mm_unusable_active()||type!=MEM_MMIO)&&mm_range_marked(phys,len)){
+		log_warn("not mapping 0x%"FMT_HN"+0x%zx: it holds memory the old system kept",phys,len);
+		RET(EACCES);
+	}
 	return mmu_map_virt_to_phy(table,virt,phys,len,type,flags);
 }
 

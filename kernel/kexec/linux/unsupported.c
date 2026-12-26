@@ -3,31 +3,6 @@
 #include<kernel/core/kexec-linux.h>
 #include<errno.h>
 
-#if defined(__arm__)
-#include<kernel/core/initdata.h>
-#include<kernel/task/syscall.h>
-
-static intn_t sys_kexec_unsupported(uintn_t a0, uintn_t a1, uintn_t a2,
-				    uintn_t a3, uintn_t a4, uintn_t a5)
-{
-	(void)a0;
-	(void)a1;
-	(void)a2;
-	(void)a3;
-	(void)a4;
-	(void)a5;
-	return -ENOSYS;
-}
-
-REGISTER_SYSCALL(
-	kexec_load, SYS_kexec_load, "kexec_load", sys_kexec_unsupported
-);
-REGISTER_SYSCALL(
-	kexec_file_load, SYS_kexec_file_load, "kexec_file_load",
-	sys_kexec_unsupported
-);
-#endif
-
 int kexec_linux_load(struct mm_struct*mm,uintn_t entry,size_t count,uintn_t segments,uintn_t flags){
 	(void)mm;
 	(void)entry;

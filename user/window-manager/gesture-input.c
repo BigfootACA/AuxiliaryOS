@@ -507,7 +507,7 @@ static int wm_gesture_quick_target(
 	wm_state*state,bool next,uint32_t*focused,gui_window_manager_window*target
 ){
 	gui_window_manager_status status;
-	gui_window_manager_window current,candidate,window;
+	gui_window_manager_window current={0},candidate,window;
 	uint32_t current_index=0;
 	bool found=false;
 	if(gui_window_client_manager_status(&state->manager,&status)<0)return -1;

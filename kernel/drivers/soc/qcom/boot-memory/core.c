@@ -40,7 +40,7 @@ static int boot_map(boot_mapping*map,uint64_t base,uint64_t size,bool mmio){
 	if(!address)return errno?:ENOMEM;
 	map->pointer=(void*)address;
 	if(address>=VIRT_VMALLOC_START&&address<VIRT_VMALLOC_END)
-		map->alias=(void*)round_down(address,PAGE_SIZE);
+		map->alias=(void*)(uintn_t)round_down(address,PAGE_SIZE);
 	return 0;
 }
 

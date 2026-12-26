@@ -134,7 +134,7 @@ int cpu_set_stack(cpu*cpu,void*stack,size_t length){
 		/* The pages may be apart: a CPU starts on the top one. */
 		uintn_t top=mm_virt_to_phys((uintn_t)stack+length-PAGE_SIZE);
 		cpu->stack_phys_start=top==UINTN_MAX?
-			cpu->stack_phys_mem+cpu->stack_size:(void*)(top+PAGE_SIZE);
+			cpu->stack_phys_mem+cpu->stack_size:(void*)(uintn_t)(top+(uintn_t)PAGE_SIZE);
 	}else{
 		cpu->stack_size=0;
 		cpu->stack_virt_mem=NULL;

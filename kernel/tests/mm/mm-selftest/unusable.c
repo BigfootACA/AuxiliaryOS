@@ -52,7 +52,7 @@ static size_t unusable_fixture(uint8_t*buf){
 	return FIX_LEN;
 }
 
-#define PG(base,n) ((base)+(uintn_t)(n)*PAGE_SIZE)
+#define PG(base,n) ((base)+(uintn_t)(n)*(uintn_t)PAGE_SIZE)
 
 /* The layout check: what a tree may hold and what it is refused for. */
 static void unusable_format(void){
@@ -418,7 +418,7 @@ static void unusable_honoured(void){
 			if(!unusable_marked(pfn))continue;
 			other++;
 			if(mm_virt_to_phys(mm_phys_to_virt(phys))==phys&&mapped++<4)
-				log_warn("marked page 0x%"FMT_HN" is mapped (entry type %d at 0x%"FMT_HN")",
+				log_warn("marked page 0x%"FMT_HN" is mapped (entry type %d at 0x%"FMT_H64")",
 					phys,(int)item.type,item.base);
 		}
 	}

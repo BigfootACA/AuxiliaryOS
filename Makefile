@@ -74,9 +74,9 @@ LINK          ?= linux
 include $(TOPDIR)/scripts/Makefile.compiler
 include $(TOPDIR)/scripts/Makefile.warn
 
-# GCC arm64 is opt-in for LTO.  Keep the existing ThinLTO default for Clang
-# and the non-arm64 targets.
-LTO           ?= $(if $(and $(filter arm64,$(ARCH)),$(filter gcc,$(cc-family))),0,1)
+# GCC arm64 is opt-in for LTO, and arm32 disables LTO in kernel/arch/arm/Makefile.
+# Keep the existing ThinLTO default for Clang and the other targets.
+LTO           ?= $(if $(and $(filter arm arm64,$(ARCH)),$(filter gcc,$(cc-family))),0,1)
 LTO_JOBS      ?= 8
 gcc-only      = $(if $(filter gcc,$(cc-family)),$(1))
 clang-only    = $(if $(filter clang,$(cc-family)),$(1))
