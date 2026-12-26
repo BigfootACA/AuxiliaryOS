@@ -450,9 +450,7 @@ int ipcbus_kproperty_set_owner_bus(ipcbus_kproperty*prop,uint64_t bus){
 
 int ipcbus_kproperty_set_peer_bus(ipcbus_kproperty*prop,uint64_t bus){
 	if(!prop)return EINVAL;
-	spinlock_lock(&prop->entry->lock);
-	prop->perm.peer_bus=bus;
-	spinlock_unlock(&prop->entry->lock);
+	ipcbus_entry_bind_peer(prop->entry,&prop->perm,bus);
 	return 0;
 }
 

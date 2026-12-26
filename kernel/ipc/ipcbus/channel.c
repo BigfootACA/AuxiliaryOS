@@ -373,15 +373,16 @@ static bool naming_shown(const ipcbus_sub*sub,const ipcbus_entry*e,const ipcbus_
 }
 
 /*
- * 1 when moving the owner from one bus to another shows the name to sub, -1
- * when it takes it away, 0 when nothing changes for it. e->lock is held, so
- * nobody else sees the owner while it is tried both ways.
+ * 1 when moving the bus in field, the owner's or the peer's, from one to another
+ * shows the name to sub, -1 when it takes it away, 0 when nothing changes for
+ * it. e->lock is held, so nobody else sees the field while it is tried both ways.
  */
-static int binding_change(const ipcbus_sub*sub,const ipcbus_entry*e,ipcbus_perm*perm,uint64_t from,uint64_t to,
+static int binding_change(const ipcbus_sub*sub,const ipcbus_entry*e,const ipcbus_perm*perm,
+	uint64_t*field,uint64_t from,uint64_t to,
 	bool(*shown)(const ipcbus_sub*,const ipcbus_entry*,const ipcbus_perm*)){
-	perm->owner_bus=from;
+	*field=from;
 	bool was=shown(sub,e,perm);
-	perm->owner_bus=to;
+	*field=to;
 	return (int)shown(sub,e,perm)-(int)was;
 }
 
@@ -389,27 +390,35 @@ static int binding_change(const ipcbus_sub*sub,const ipcbus_entry*e,ipcbus_perm*
  * Binding decides which buses a name is shown to: it goes for a watcher which
  * loses sight of it and comes for one which gains it.
  */
-void ipcbus_entry_bind(ipcbus_entry*e,ipcbus_perm*perm,uint64_t bus){
+static void entry_rebind(ipcbus_entry*e,ipcbus_perm*perm,uint64_t*field,uint64_t bus){
 	ipcbus_sub*sub;
 	int change;
 	spinlock_lock(&e->lock);
-	const uint64_t old=perm->owner_bus;
+	const uint64_t old=*field;
 	if(old!=bus&&ipcbus_entry_perm_locked(e)==perm){
 		for(list*l=e->subs.head;l;l=list_next(l)){
 			sub=container_of(l,ipcbus_sub,enode);
-			if((change=binding_change(sub,e,perm,old,bus,watch_shown)))
+			if((change=binding_change(sub,e,perm,field,old,bus,watch_shown)))
 				sub_report(sub,change>0?IPCBUS_SUBCTL_UP:IPCBUS_SUBCTL_HANGUP);
 		}
 		if(__atomic_load_n(&prefix_names,__ATOMIC_RELAXED)){
 			spinlock_lock(&ipcbus_prefix_lock);
 			for(prefix_walk w=prefix_walk_of(&prefix_naming,e);(sub=prefix_next(&w));)
-				if((change=binding_change(sub,e,perm,old,bus,naming_shown)))
+				if((change=binding_change(sub,e,perm,field,old,bus,naming_shown)))
 					name_notice_locked(sub,e,change>0?IPCBUS_MSG_UP:IPCBUS_MSG_HANGUP);
 			spinlock_unlock(&ipcbus_prefix_lock);
 		}
 	}
-	perm->owner_bus=bus;
+	*field=bus;
 	spinlock_unlock(&e->lock);
+}
+
+void ipcbus_entry_bind(ipcbus_entry*e,ipcbus_perm*perm,uint64_t bus){
+	entry_rebind(e,perm,&perm->owner_bus,bus);
+}
+
+void ipcbus_entry_bind_peer(ipcbus_entry*e,ipcbus_perm*perm,uint64_t bus){
+	entry_rebind(e,perm,&perm->peer_bus,bus);
 }
 
 void ipcbus_entry_changed_locked(ipcbus_entry*e,bool up){

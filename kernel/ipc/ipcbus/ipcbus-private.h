@@ -1106,6 +1106,8 @@ extern ipcbus_sub*ipcbus_sub_get(ipcbus_sub*sub);
 extern void ipcbus_sub_put(ipcbus_sub*sub);
 // bind the object with perm at e to bus, telling those who lose sight of it that it went
 extern void ipcbus_entry_bind(ipcbus_entry*e,ipcbus_perm*perm,uint64_t bus);
+// the same for the other bus it is shown to
+extern void ipcbus_entry_bind_peer(ipcbus_entry*e,ipcbus_perm*perm,uint64_t bus);
 #define IPCBUS_SEND_SUBS  0x1U
 // the message takes the entry's next sequence number
 #define IPCBUS_SEND_STAMP 0x2U

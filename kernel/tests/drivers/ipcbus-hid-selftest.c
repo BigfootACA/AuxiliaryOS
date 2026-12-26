@@ -593,8 +593,8 @@ out:
 // a bus set as a property's peer keeps the name through a change of owner
 static __attribute__((noinline)) void peer_binding_watch_test(void){
 	static const char path[]="/kernel/tests/ipcbus-late";
-	ipcbus_kconn*owner=NULL,*heir=NULL,*peer=NULL;
-	ipcbus_ksub*watch=NULL;
+	ipcbus_kconn*owner=NULL,*heir=NULL,*peer=NULL,*next=NULL;
+	ipcbus_ksub*watch=NULL,*later=NULL;
 	ipcbus_kproperty*property=NULL;
 	ipcbus_writer w;
 	const void*data;
@@ -606,6 +606,9 @@ static __attribute__((noinline)) void peer_binding_watch_test(void){
 		!ipcbus_kconn_create(0,&owner)&&!ipcbus_kconn_create(0,&heir)&&!ipcbus_kconn_create(0,&peer)&&
 		!ipcbus_kproperty_create(path,"Peer",IPCBUS_PROP_READONLY,data,length,NULL,NULL,&property),
 		"create a property with an owner and a peer"))goto out;
+	check(!ipcbus_kconn_create(0,&next)&&
+		!ipcbus_kconn_subscribe_ex(next,path,"Peer",IPCBUS_REG_PROPERTY,0,&later),
+		"one who is not the peer yet watches it");
 	ipcbus_kproperty_set_owner_bus(property,ipcbus_kconn_id(owner));
 	ipcbus_kproperty_set_peer_bus(property,ipcbus_kconn_id(peer));
 	check(!ipcbus_kconn_subscribe_ex(peer,path,"Peer",IPCBUS_REG_PROPERTY,0,&watch),
@@ -614,8 +617,22 @@ static __attribute__((noinline)) void peer_binding_watch_test(void){
 	ipcbus_kproperty_set_owner_bus(property,ipcbus_kconn_id(heir));
 	name_counts(peer,&ups,&hangups);
 	check(!ups&&!hangups,"the peer keeps the name through a new owner");
+	name_counts(next,&ups,&hangups);
+	ipcbus_kproperty_set_peer_bus(property,ipcbus_kconn_id(next));
+	name_counts(next,&ups,&hangups);
+	check(ups==1&&!hangups,"a bus made the peer is shown the name");
+	name_counts(peer,&ups,&hangups);
+	check(!ups&&hangups==1,"and the one it replaced loses it");
+	ipcbus_kproperty_set_peer_bus(property,ipcbus_kconn_id(next));
+	name_counts(next,&ups,&hangups);
+	check(!ups&&!hangups,"the same peer again says nothing");
+	ipcbus_kproperty_set_peer_bus(property,0);
+	name_counts(next,&ups,&hangups);
+	check(!ups&&hangups==1,"a peer no more loses the name");
 out:
 	ipcbus_writer_fini(&w);
+	if(later)ipcbus_ksub_destroy(later);
+	if(next)ipcbus_kconn_destroy(next);
 	if(watch)ipcbus_ksub_destroy(watch);
 	if(property)ipcbus_kproperty_destroy(property);
 	if(owner)ipcbus_kconn_destroy(owner);
