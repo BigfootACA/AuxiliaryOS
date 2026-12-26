@@ -232,6 +232,7 @@ extern void signal_state_exec(signal_state*s);
  * does even if its action is to terminate.
  */
 extern bool signal_pending(struct task*t);
+extern bool signal_pending_return(struct task*t);
 /*
  * Whether a signal pending and not blocked does something once delivered:
  * one that would only be ignored, as a blocked SIGCHLD a sigsuspend lets

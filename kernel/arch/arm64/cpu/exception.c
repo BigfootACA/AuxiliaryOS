@@ -556,7 +556,7 @@ static void exception_exit_to_user(cpu_context*ctx,bool resume,bool fast){
 	#endif
 	t=task_current();
 	resume_pending=resume&&!fast;
-	if(resume&&fast&&t&&(t->need_resched||signal_pending(t)))resume_pending=true;
+	if(resume&&fast&&t&&(t->need_resched||signal_pending_return(t)))resume_pending=true;
 	checkpoint_pending=!resume;
 	for(;;){
 		t=task_current();
@@ -612,7 +612,7 @@ static void exception_exit_to_user(cpu_context*ctx,bool resume,bool fast){
 		if(t&&t->need_resched){
 			continue;
 		}
-		if(t&&signal_pending(t)){
+		if(t&&signal_pending_return(t)){
 			task*before=t;
 			uint64_t switches=before->switches;
 			bool delivered;
@@ -625,7 +625,7 @@ static void exception_exit_to_user(cpu_context*ctx,bool resume,bool fast){
 				checkpoint_pending=!resume;
 				continue;
 			}
-			if(!delivered&&signal_pending(t))break;
+			if(!delivered&&signal_pending_return(t))break;
 			continue;
 		}
 		break;

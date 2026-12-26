@@ -335,6 +335,24 @@ bool signal_pending(task*t){
 	return signal_group_pending_mask(t->group,~0ULL,blocked)!=0;
 }
 
+/*
+ * signal_pending() for the running task on its way back to user mode, with
+ * interrupts off. It takes no lock: nothing sleeps on the answer, and a
+ * running task is sent no interrupt for a signal, so one posted while we look
+ * is taken at the next trap, as it was with the lock. A sending that this task
+ * has learnt of through any lock or release is seen, the loads being acquires
+ * that follow it. Others change blocked only to unblock SIGKILL or SIGSTOP.
+ * Whoever checks before sleeping needs signal_pending() and its locks.
+ */
+bool signal_pending_return(task*t){
+	signal_state*s=t?t->signals:NULL;
+	if(unlikely(!s))return false;
+	uint64_t blocked=__atomic_load_n(&s->blocked,__ATOMIC_ACQUIRE);
+	if(__atomic_load_n(&s->pending,__ATOMIC_ACQUIRE)&~blocked)return true;
+	task_group*group=t->group;
+	return group&&(__atomic_load_n(&group->pending,__ATOMIC_ACQUIRE)&~blocked);
+}
+
 bool signal_pending_fatal(task*t){
 	signal_state*s=t?t->signals:NULL;
 	uint64_t blocked,pending;
@@ -409,7 +427,8 @@ void signal_defer_mask_restore(task*t,uint64_t saved){
 void signal_restore_deferred_mask(task*t){
 	signal_state*s=t?t->signals:NULL;
 	uintn_t flags;
-	if(unlikely(!s))return;
+	/* only the task itself sets the flag: without one there is nothing to lock for */
+	if(unlikely(!s)||!s->restore_blocked)return;
 	flags=spinlock_lock_irqsave(&s->lock);
 	if(s->restore_blocked){
 		s->blocked=s->saved_blocked;
