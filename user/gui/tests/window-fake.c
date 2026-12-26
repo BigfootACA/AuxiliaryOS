@@ -55,6 +55,7 @@ void window_fake_set_size(window_fake*fake,uint32_t width,uint32_t height){
 	fake->info.stride=(uint64_t)width*bytes+fake->stride_pad;
 	fake->info.buffer_size=fake->info.stride*height;
 	fake->info.generation++;
+	fake->solid=false;
 }
 
 /* The pages the buffer takes: at least what the window's rows need, though a test changed them. */
@@ -406,6 +407,7 @@ static int window_fake_handle(window_fake*fake,const char*method,ipcbus_view arg
 	}
 	if(!strcmp(method,"Damage")){
 		fake->damages++;
+		fake->solid=false;
 		fake->last_damage_full=!window_fake_arg_int(args,"width",&width);
 		if(!fake->last_damage_full&&window_fake_arg_int(args,"height",&height)&&
 			window_fake_arg_int(args,"x",&x)&&window_fake_arg_int(args,"y",&y))
@@ -416,6 +418,7 @@ static int window_fake_handle(window_fake*fake,const char*method,ipcbus_view arg
 		ipcbus_writer*writer=gui_window_answer_begin(answer);
 		int64_t cookie=0;
 		fake->presents++;
+		fake->solid=false;
 		fake->last_present_full=window_fake_arg_bool(args,"full",&flag)&&flag;
 		if(fake->eink.enabled){
 			fake->pending_frame=fake->presents;
@@ -461,6 +464,17 @@ static int window_fake_handle(window_fake*fake,const char*method,ipcbus_view arg
 	if(!strcmp(method,"SetOpacity")){
 		if(!window_fake_arg_int(args,"opacity",&x)){errno=EINVAL;return -1;}
 		fake->info.opacity=(uint32_t)x;
+		return 0;
+	}
+	if(!strcmp(method,"SetSolid")){
+		int64_t generation=0;
+		ipcbus_view argb=ipcbus_view_get(args,"argb");
+		fake->solids++;
+		if(!argb.at||!window_fake_arg_int(args,"generation",&generation)){errno=EINVAL;return -1;}
+		if((uint64_t)generation!=fake->info.generation){errno=ESTALE;return -1;}
+		fake->solid=!ipcbus_view_is_null(argb);
+		if(fake->solid&&!window_fake_arg_int(args,"argb",&x)){errno=EINVAL;return -1;}
+		fake->solid_argb=fake->solid?(uint32_t)x:0;
 		return 0;
 	}
 	if(!strcmp(method,"SetBorder")){

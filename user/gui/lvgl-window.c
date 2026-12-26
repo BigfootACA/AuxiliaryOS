@@ -185,6 +185,11 @@ struct aux_lv_window{
 	bool secure_input_unsynced;
 	lv_display_rotation_t rotation;
 	bool transparent;
+	/* The one colour of every frame, whether the last one was declared so, and the buffer refused. */
+	bool solid;
+	bool solid_declared;
+	uint32_t solid_argb;
+	uint64_t solid_refused;
 	uint8_t*partial;
 	uint32_t partial_bytes;
 	gui_rect pending_damage;
@@ -1551,6 +1556,38 @@ int aux_lv_window_set_wake_fd(aux_lv_window *window, int fd)
 	return 0;
 }
 
+/* A kernel that does not know it, or a window with a border: the buffer is read as before. */
+static bool aux_lv_window_solid_refused(int error){
+	return error==ENOENT||error==ENOTSUP;
+}
+
+/* After every frame, which ends what was said of the one before; not again for a buffer it was refused for. */
+static void aux_lv_window_declare_solid(aux_lv_window*window){
+	int saved=errno;
+	if(!window->solid||window->needs_present||
+		(window->solid_refused&&window->solid_refused==window->client.info.generation))return;
+	window->solid_declared=gui_window_client_set_solid(&window->client,&window->solid_argb)==0;
+	if(!window->solid_declared&&aux_lv_window_solid_refused(errno))
+		window->solid_refused=window->client.info.generation;
+	errno=saved;
+}
+
+int aux_lv_window_set_solid(aux_lv_window*window,const uint32_t*argb){
+	bool declared;
+	if(!window||!window->alive){errno=EINVAL;return -1;}
+	declared=window->solid_declared;
+	window->solid_declared=false;
+	window->solid_refused=0;
+	window->solid=argb!=NULL;
+	if(argb){
+		window->solid_argb=*argb;
+		aux_lv_window_declare_solid(window);
+		return 0;
+	}
+	return !declared||gui_window_client_set_solid(&window->client,NULL)==0||
+		aux_lv_window_solid_refused(errno)?0:-1;
+}
+
 static void aux_lv_window_sync_accessibility(aux_lv_window*window);
 
 int aux_lv_window_set_accessibility_suspended(
@@ -1721,6 +1758,7 @@ int aux_lv_window_present(aux_lv_window*window){
 	window->present_at_valid=true;
 	window->present_timeouts=0;
 	window->needs_present=false;
+	aux_lv_window_declare_solid(window);
 	/* Publish this frame first, so the callback sees a current accessible tree. */
 	aux_lv_accessibility_invalidate(window->accessibility);
 	aux_lv_window_sync_accessibility(window);
@@ -1756,6 +1794,7 @@ int aux_lv_window_present_full(aux_lv_window*window){
 	window->present_at_valid=true;
 	window->present_timeouts=0;
 	window->needs_present=false;
+	aux_lv_window_declare_solid(window);
 	aux_lv_accessibility_invalidate(window->accessibility);
 	aux_lv_window_sync_accessibility(window);
 	if(window->present_observer){

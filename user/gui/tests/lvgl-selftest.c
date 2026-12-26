@@ -3776,6 +3776,54 @@ static void test_transparent_window(void){
 	aux_lv_window_destroy(window);
 }
 
+/* A window of one colour says so after each frame, which ends what was said before. */
+static __attribute__((noinline)) void test_solid_window(void){
+	static const uint32_t black=0xff000000;
+	struct aux_lv_window_create options={
+		.width=320,.height=240,.title="lvgl-solid-selftest",
+		.disable_keypad=true,.disable_cursor=true,
+		.ops=&window_fake_ops,.ops_opaque=&mock,
+	};
+	aux_lv_window*window;
+	lv_obj_t*screen;
+	mock_reset();
+	if(!(window=aux_lv_window_create(&options))){check(false,"create a window of one colour");return;}
+	screen=aux_lv_window_screen(window);
+	lv_obj_set_style_bg_color(screen,lv_color_black(),0);
+	lv_refr_now(aux_lv_window_display(window));
+	check(aux_lv_window_needs_present(window)&&aux_lv_window_set_solid(window,&black)==0&&!mock.solids,
+		"a colour is not declared before its frame is out");
+	check(aux_lv_window_present(window)==0&&mock.solids==1&&mock.solid&&mock.solid_argb==black,
+		"a colour is declared with its frame");
+	lv_obj_invalidate(screen);
+	lv_refr_now(aux_lv_window_display(window));
+	check(aux_lv_window_present(window)==0&&mock.solids==2&&mock.solid,
+		"another frame in the same buffer is declared again");
+	check(aux_lv_window_present(window)==0&&mock.solids==2,"nothing new to present declares nothing");
+	window_fake_set_size(&mock,300,200);
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,
+		.type=WINDOW_EVENT_CONFIGURE,
+		.flags=WINDOW_EVENT_CONFIGURE_BUFFER_CHANGED,
+		.width=300,.height=200,
+	});
+	check(aux_lv_window_dispatch_input(window)==0&&aux_lv_window_present(window)==0&&
+		mock.solids==3&&mock.solid,"a new buffer is declared again");
+	check(aux_lv_window_set_solid(window,NULL)==0&&mock.solids==4&&!mock.solid&&
+		aux_lv_window_set_solid(window,NULL)==0&&mock.solids==4,"a colour is taken back once");
+	/* A kernel without it, and one that refuses it for this window. */
+	static const int refusals[]={ENOENT,ENOTSUP};
+	for(unsigned i=0;i<2;i++){
+		mock.fail_method="SetSolid",mock.fail_errno=refusals[i];
+		check(aux_lv_window_set_solid(window,&black)==0&&!mock.solid,"a colour not taken is no failure");
+		unsigned solids=mock.solids;
+		lv_obj_invalidate(screen);
+		lv_refr_now(aux_lv_window_display(window));
+		check(aux_lv_window_present(window)==0&&mock.solids==solids&&!mock.solid,"and is not asked again");
+	}
+	aux_lv_window_destroy(window);
+}
+
 static __attribute__((noinline)) void test_modal_transient_window(void){
 	struct aux_lv_window_create parent_options={
 		.width=320,.height=240,.title="transient-parent",
@@ -4553,6 +4601,7 @@ int main(int argc,char**argv){
 	test_direct_evdev_wheel(window,scroll,wheel_step);
 	test_configure_lifecycle(window,screen,&options);
 	test_transparent_window();
+	test_solid_window();
 	test_modal_transient_window();
 	test_paused_transient_focus();
 	test_accessibility_bridge();

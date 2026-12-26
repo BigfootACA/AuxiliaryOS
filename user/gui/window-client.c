@@ -2406,6 +2406,18 @@ int gui_window_client_set_title(gui_window_client*client,const char*title){
 	return gui_window_call_plain(client,"SetTitle",&args);
 }
 
+int gui_window_client_set_solid(gui_window_client*client,const uint32_t*argb){
+	ipcbus_writer args;
+	if(gui_window_client_require_window(client)<0)return -1;
+	gui_window_args(client,&args);
+	/* The buffer that is meant: not one the output has made since. */
+	gui_window_arg_int(&args,"generation",(int64_t)client->info.generation);
+	ipcbus_write_key(&args,"argb");
+	if(argb)ipcbus_write_int(&args,*argb);
+	else ipcbus_write_null(&args);
+	return gui_window_call_plain(client,"SetSolid",&args);
+}
+
 int gui_window_client_set_keyboard_focusable(gui_window_client*client,bool focusable){
 	ipcbus_writer args;
 	if(!gui_window_client_is_open(client)){errno=EBADF;return -1;}

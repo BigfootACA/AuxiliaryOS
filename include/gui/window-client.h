@@ -600,6 +600,13 @@ extern int gui_window_client_desktop_get_index(
 extern int gui_window_client_desktop_activate(gui_window_client*client,uint32_t id);
 extern int gui_window_client_set_desktop(gui_window_client*client,uint32_t id);
 extern int gui_window_client_set_title(gui_window_client*client,const char*title);
+/*
+ * Says that every pixel of the buffer has this colour, so it need not be read;
+ * NULL takes it back, as a new buffer and every present or damage does. ESTALE
+ * when the output has another buffer by now, ENOTSUP for a window the kernel
+ * draws on itself, ENOENT from an older kernel.
+ */
+extern int gui_window_client_set_solid(gui_window_client*client,const uint32_t*argb);
 /* A shell-role window alone; losing it hands a held focus to the next window. */
 extern int gui_window_client_set_keyboard_focusable(gui_window_client*client,bool focusable);
 /* A shell-role window alone: gives it the focus with no manager to do so. */

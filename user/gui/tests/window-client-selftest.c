@@ -455,6 +455,9 @@ static void test_controls(gui_window_client*client){
 	check(gui_window_client_set_visible(client,false,32)==0&&!(test.output.info.flags&WINDOW_CREATE_VISIBLE),
 		"set visible sends the flag");
 	check(gui_window_client_set_opacity(client,90,33)==0&&test.output.info.opacity==90,"set opacity sends the value");
+	check(gui_window_client_set_solid(client,&(uint32_t){0xff102030})==0&&test.output.solid&&
+		test.output.solid_argb==0xff102030&&gui_window_client_set_solid(client,NULL)==0&&!test.output.solid,
+		"set solid sends the colour, and takes it back");
 	errno=0;
 	check(gui_window_client_restack(client,9,34)<0&&errno==EINVAL&&
 		gui_window_client_restack(client,WINDOW_RESTACK_RAISE,35)==0&&test.output.restacks==1,

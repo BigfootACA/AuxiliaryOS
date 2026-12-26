@@ -72,6 +72,10 @@ struct window_fake{
 	unsigned moves;
 	unsigned resizes;
 	unsigned restacks;
+	/* SetSolid calls, and what the last one said. */
+	unsigned solids;
+	bool solid;
+	uint32_t solid_argb;
 	unsigned calls;
 	gui_rect last_damage;
 	bool last_damage_full;

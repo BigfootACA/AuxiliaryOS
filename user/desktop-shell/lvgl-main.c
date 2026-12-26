@@ -9652,6 +9652,8 @@ static int shell_create_shade_window(shell_state*state){
 	lv_obj_add_flag(scrim_screen,LV_OBJ_FLAG_CLICKABLE);
 	lv_obj_add_event_cb(scrim_screen,shell_shade_window_drag,LV_EVENT_ALL,(void*)1);
 	lv_refr_now(lv_obj_get_display(scrim_screen));
+	/* Only its opacity ever changes: a frame of the slide need not read a screenful of black. */
+	(void)aux_lv_window_set_solid(state->shade_scrim_window,&(uint32_t){0xff000000});
 	(void)aux_lv_window_present(state->shade_scrim_window);
 	(void)gui_window_client_set_opacity(
 		aux_lv_window_client(state->shade_scrim_window),0U,++shell_restack_cookie

@@ -114,6 +114,11 @@ extern int aux_lv_window_set_poll_observer(
  * ENOTSUP when the window's transport cannot wait for one.
  */
 extern int aux_lv_window_set_wake_fd(aux_lv_window *window, int fd);
+/*
+ * Every frame of the window is this one colour, so the compositor need not
+ * read it. Take it back with NULL before drawing anything else.
+ */
+extern int aux_lv_window_set_solid(aux_lv_window*window,const uint32_t*argb);
 /* Suppress accessibility snapshots while a retained compositor transform moves. */
 extern int aux_lv_window_set_accessibility_suspended(
 	aux_lv_window*window,bool suspended
