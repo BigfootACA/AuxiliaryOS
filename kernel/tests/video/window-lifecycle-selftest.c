@@ -1819,6 +1819,58 @@ static void test_keyboard_dock_capability(void){
 	free(output);
 }
 
+/* A machine may have a keyboard and a mouse of its own: what these add shows against what was there. */
+static void test_keyboard_pointer_capability(void){
+	window_cap_output*output=zalloc(sizeof(*output));
+	static input_dev keyboard,mouse;
+	const uint32_t both=WINDOW_FEATURE_KEYBOARD_INPUT|WINDOW_FEATURE_POINTER_INPUT;
+	uint32_t before=0,features=0;
+	bool keyboard_registered=false,mouse_registered=false;
+	int r;
+	if(!output){
+		check(false,"allocate the keyboard and mouse fixture");
+		return;
+	}
+	r=window_cap_output_init(output,"window-cap-desk","cap:desk");
+	keyboard=(input_dev){.name="window-cap-keyboard",.kind=INPUT_DEVICE_KEYBOARD};
+	mouse=(input_dev){.name="window-cap-mouse",.kind=INPUT_DEVICE_MOUSE};
+	if(!r)r=input_set_capability(&keyboard,EV_KEY,KEY_A);
+	if(!r)r=input_set_capability(&keyboard,EV_KEY,KEY_SPACE);
+	if(!r)r=input_set_capability(&keyboard,EV_KEY,KEY_ENTER);
+	if(!r)r=input_set_capability(&mouse,EV_KEY,BTN_LEFT);
+	if(!r)r=input_set_capability(&mouse,EV_REL,REL_X);
+	if(!r&&!window_cap_features(output->windowdev,&before))r=EIO;
+	if(!r){
+		r=input_register_device(&keyboard);
+		keyboard_registered=!r;
+	}
+	if(!r){
+		check_named(window_cap_features(output->windowdev,&features)&&
+			(features&both)==((before&both)|WINDOW_FEATURE_KEYBOARD_INPUT),
+			"an attached keyboard is reported, and is no pointer");
+		r=input_register_device(&mouse);
+		mouse_registered=!r;
+	}
+	if(!r){
+		check_named(window_cap_features(output->windowdev,&features)&&(features&both)==both&&
+			(features&WINDOW_FEATURE_KEYBOARD_DOCK)==(before&WINDOW_FEATURE_KEYBOARD_DOCK),
+			"an attached keyboard and mouse are reported, and are no dock");
+		output->display.sink_type=DISPLAY_SINK_EXTERNAL;
+		check_named(window_cap_features(output->windowdev,&features)&&!(features&both),
+			"an external output reports neither a keyboard nor a mouse");
+		output->display.sink_type=DISPLAY_SINK_UNSPECIFIED;
+		input_set_attached(&keyboard,false);
+		input_set_attached(&mouse,false);
+		check_named(window_cap_features(output->windowdev,&features)&&
+			(features&both)==(before&both),
+			"an unplugged keyboard and mouse are no longer reported");
+	}else check(false,"set up the keyboard and mouse fixture");
+	if(mouse_registered)(void)input_unregister_device(&mouse);
+	if(keyboard_registered)(void)input_unregister_device(&keyboard);
+	window_cap_output_destroy(output);
+	free(output);
+}
+
 static void test_invalid_display_caps(void){
 	device invalid={0};
 	window_device windowdev={.display=&invalid};
@@ -2067,6 +2119,7 @@ static int window_lifecycle_selftest(void){
 	check_tv_capability_snapshot(f);
 	test_output_input_capabilities();
 	test_keyboard_dock_capability();
+	test_keyboard_pointer_capability();
 	test_laptop_form_factor();
 	test_invalid_display_caps();
 	f->windowdev.eink_capable=false;

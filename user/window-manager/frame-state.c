@@ -98,10 +98,10 @@ int wm_frame_clamp_position(
 	if(!outer_width){errno=EOVERFLOW;return -1;}
 	maximum_x=state->output_width>outer_width?
 		(uint64_t)state->output_width-outer_width:0;
-	minimum_y=(state->mobile_layout?0U:wm_state_workarea_top(state))+
+	minimum_y=(wm_state_allows_frames(state)?wm_state_workarea_top(state):0U)+
 		WM_TITLEBAR_CLIENT_OFFSET;
 	bottom=state->output_height;
-	if(!state->mobile_layout){
+	if(wm_state_allows_frames(state)){
 		bottom_inset=wm_state_workarea_bottom(state);
 		if(bottom<=bottom_inset){errno=ENOSPC;return -1;}
 		bottom-=bottom_inset;
@@ -122,7 +122,7 @@ static int wm_frame_clamp_floating_position(
 	uint64_t bottom,bottom_inset,minimum_y;
 	int64_t maximum_x,maximum_y,minimum_x;
 	if(!state||!frame||!x||!y){errno=EINVAL;return -1;}
-	if(state->mobile_layout)
+	if(!wm_state_allows_frames(state))
 		return wm_frame_clamp_position(state,frame,x,y);
 	if(!state->output_width||!state->output_height){errno=ENOSPC;return -1;}
 	outer_width=wm_frame_outer_width(frame);
@@ -205,7 +205,7 @@ void wm_desktop_keep_below_panel(
 	uint32_t top;
 	(void)fx;
 	(void)cx;
-	if(!state||!fy||!cy||state->mobile_layout)return;
+	if(!state||!fy||!cy||!wm_state_allows_frames(state))return;
 	top=wm_state_workarea_top(state);
 	if(*fy>=(int64_t)top)return;
 	*fy=(int64_t)top;
@@ -268,7 +268,7 @@ int wm_frame_workspace_geometry(
 		right=state->safe_right;
 	}
 	reserved=(uint64_t)top+inset_bottom;
-	if(state->mobile_layout||(uint64_t)left+right>=state->output_width||
+	if(!wm_state_allows_frames(state)||(uint64_t)left+right>=state->output_width||
 		state->output_width-left-right<WM_MIN_CLIENT_WIDTH||
 		(uint64_t)state->output_height<reserved+WM_MIN_CLIENT_HEIGHT){
 		errno=ENOSPC;
@@ -308,7 +308,7 @@ int wm_frame_constrain_observed_geometry(
 	wm_frame bounded;
 	bool preserve_position;
 	if(!state||!frame||!geometry){errno=EINVAL;return -1;}
-	preserve_position=!state->mobile_layout&&!frame->maximized&&
+	preserve_position=wm_state_allows_frames(state)&&!frame->maximized&&
 		frame->snap==WM_FRAME_SNAP_NONE&&geometry->x==frame->client_x&&
 		geometry->y==frame->client_y;
 	observed_x=geometry->x;
@@ -350,7 +350,7 @@ int wm_frame_move_geometry(
 		.width=frame->client_width,
 		.height=frame->client_height,
 	};
-	if(!state->mobile_layout&&!frame->maximized&&
+	if(wm_state_allows_frames(state)&&!frame->maximized&&
 		frame->snap==WM_FRAME_SNAP_NONE){
 		if(wm_frame_clamp_floating_position(
 			state,frame,&geometry->x,&geometry->y
@@ -701,7 +701,7 @@ static int wm_state_update_workarea(
 		if(!frames)return -1;
 		for(size_t index=0;index<state->frame_count;index++){
 			wm_frame*frame=state->frames[index];
-			if(!frame||!frame->alive)continue;
+			if(!frame||!frame->alive||(force&&frame->leaving))continue;
 			frames[count++]=(wm_workarea_frame_state){
 				.frame=frame,
 				.geometry=wm_frame_current(frame),
@@ -857,6 +857,15 @@ int wm_frame_toggle_maximize(wm_state*state,wm_frame*frame){
 	bool preserve_normal;
 	if(!state||!frame){errno=EINVAL;return -1;}
 	if(frame->minimized){errno=EBUSY;return -1;}
+	if(state->mobile_layout&&state->tablet_layout){
+		/* The largest a tablet's window gets is the whole screen, without its frame. */
+		if(wm_manager_activate(state,frame->client_id,false)<0||
+			wm_restack_frame(state,frame)<0)return -1;
+		wm_tablet_split_forget(state,frame->client_id);
+		frame->floating=false;
+		state->frames_stale=true;
+		return 0;
+	}
 	if(frame->maximized)return wm_frame_restore_placement(state,frame);
 	wm_tablet_split_forget(state,frame->client_id);
 	preserve_normal=frame->snap!=WM_FRAME_SNAP_NONE;
@@ -910,7 +919,7 @@ int wm_frame_snap_at_edge(
 	bool left,right,top,bottom;
 	int r;
 	if(!state||!frame){errno=EINVAL;return -1;}
-	if(state->mobile_layout)return 0;
+	if(!wm_state_allows_frames(state))return 0;
 	if(pointer_x<0||pointer_y<0||
 		(uint64_t)pointer_x>=state->output_width||
 		(uint64_t)pointer_y>=state->output_height)return 0;

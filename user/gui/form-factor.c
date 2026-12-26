@@ -119,9 +119,13 @@ gui_form_factor gui_form_factor_select(
 	shell_prefs_mode mode,const gui_display_info*display
 ){
 	gui_form_factor factor=gui_form_factor_undocked(mode,display);
-	/* A docked tablet is used like a laptop, unless a mode was chosen; a phone keeps its own layout. */
-	if(mode==SHELL_PREFS_MODE_AUTO&&factor==GUI_FORM_FACTOR_TABLET&&
-		display&&display->keyboard_dock)return GUI_FORM_FACTOR_DESKTOP;
+	/*
+	 * A tablet that is docked, or has both a keyboard and a mouse, is used like
+	 * a laptop, unless a mode was chosen; a phone keeps its own layout.
+	 */
+	if(mode==SHELL_PREFS_MODE_AUTO&&factor==GUI_FORM_FACTOR_TABLET&&display&&
+		(display->keyboard_dock||(display->keyboard&&display->pointer)))
+		return GUI_FORM_FACTOR_DESKTOP;
 	return factor;
 }
 
@@ -133,10 +137,11 @@ void gui_form_factor_policy_init(
 		.factor=factor,
 		.touch_first=factor!=GUI_FORM_FACTOR_DESKTOP&&factor!=GUI_FORM_FACTOR_TV,
 		.landscape=factor!=GUI_FORM_FACTOR_PHONE,
-		/* A television shows one task at a time, without frames. */
+		/* A television shows one task at a time. */
 		.split=factor!=GUI_FORM_FACTOR_TV,
 		.floating=factor!=GUI_FORM_FACTOR_TV,
-		.decorations=factor!=GUI_FORM_FACTOR_PHONE&&factor!=GUI_FORM_FACTOR_TV,
+		/* Elsewhere a window fills the screen; a tablet frames only those side by side or floating. */
+		.decorations=factor==GUI_FORM_FACTOR_DESKTOP,
 		.one_handed=factor==GUI_FORM_FACTOR_PHONE,
 		.minimum_split_pane_dp=320U,
 	};
@@ -157,6 +162,8 @@ int gui_form_factor_display_info(
 			caps->width_mm&&caps->height_mm,
 		.touch=(caps->features&WINDOW_FEATURE_TOUCH_INPUT)!=0,
 		.stylus=(caps->features&WINDOW_FEATURE_STYLUS_INPUT)!=0,
+		.keyboard=(caps->features&WINDOW_FEATURE_KEYBOARD_INPUT)!=0,
+		.pointer=(caps->features&WINDOW_FEATURE_POINTER_INPUT)!=0,
 		.keyboard_dock=(caps->features&WINDOW_FEATURE_KEYBOARD_DOCK)!=0,
 	};
 	return 0;

@@ -363,8 +363,11 @@ int window_method_caps(window_request*request){
 	if(display->sink_type==DISPLAY_SINK_EXTERNAL||display->sink_type==DISPLAY_SINK_TELEVISION)
 		features|=WINDOW_FEATURE_EXTERNAL_OUTPUT;
 	if(display->sink_type==DISPLAY_SINK_TELEVISION)features|=WINDOW_FEATURE_TV_SINK;
-	if(!(features&WINDOW_FEATURE_EXTERNAL_OUTPUT)&&input_count_keyboard_docks())
-		features|=WINDOW_FEATURE_KEYBOARD_DOCK;
+	if(!(features&WINDOW_FEATURE_EXTERNAL_OUTPUT)){
+		if(input_count_keyboard_docks())features|=WINDOW_FEATURE_KEYBOARD_DOCK;
+		if(input_count_typing_keyboards())features|=WINDOW_FEATURE_KEYBOARD_INPUT;
+		if(input_count_pointers())features|=WINDOW_FEATURE_POINTER_INPUT;
+	}
 	if(width_mm&&height_mm&&window_caps_dpi(&mode,width_mm,height_mm,&dpi_x,&dpi_y)==0){
 		features|=WINDOW_FEATURE_PHYSICAL_SIZE;
 		if(rotation==90||rotation==270){

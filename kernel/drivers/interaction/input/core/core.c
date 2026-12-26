@@ -617,6 +617,15 @@ unsigned input_count_keyboard_docks(void){
 	return count;
 }
 
+unsigned input_count_pointers(void){
+	unsigned count=0;
+	uintn_t flags=spinlock_lock_irqsave(&input_lock);
+	for(input_dev*dev=input_devices;dev;dev=dev->next)
+		if(!dev->detached&&(dev->kind==INPUT_DEVICE_MOUSE||dev->kind==INPUT_DEVICE_TOUCHPAD))count++;
+	spinlock_unlock_irqrestore(&input_lock,flags);
+	return count;
+}
+
 int input_register_handler(input_handler*handler){
 	input_dev*dev;
 	uintn_t flags;

@@ -83,6 +83,9 @@ enum window_pixel_format{
 #define WINDOW_FEATURE_TV_SINK         UINT32_C(0x01000000)
 /* A keyboard docks the chassis of this output, which is not an external one. */
 #define WINDOW_FEATURE_KEYBOARD_DOCK   UINT32_C(0x02000000)
+/* A typing keyboard, and a mouse or a touchpad, are attached; not reported on an external output. */
+#define WINDOW_FEATURE_KEYBOARD_INPUT  UINT32_C(0x04000000)
+#define WINDOW_FEATURE_POINTER_INPUT   UINT32_C(0x08000000)
 
 /* Firmware form-factor policy supplied by the output device tree. */
 #define WINDOW_FORM_FACTOR_UNKNOWN 0U

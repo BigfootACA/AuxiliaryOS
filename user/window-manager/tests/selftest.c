@@ -5419,6 +5419,15 @@ static void test_fold_dock(void){
 	mock.output->caps.features&=~WINDOW_FEATURE_KEYBOARD_DOCK;
 	check(fold_dock_step(&state)&&fold_layout_is(reader,state.bus_path,"tablet","unknown",0),
 		"undocking restores the tablet layout");
+	mock.output->caps.features|=WINDOW_FEATURE_KEYBOARD_INPUT;
+	check(fold_dock_step(&state)&&fold_layout_is(reader,state.bus_path,"tablet","unknown",0),
+		"a keyboard without a mouse keeps the tablet layout");
+	mock.output->caps.features|=WINDOW_FEATURE_POINTER_INPUT;
+	check(fold_dock_step(&state)&&fold_layout_is(reader,state.bus_path,"desktop","unknown",0),
+		"a keyboard and a mouse publish the desktop layout");
+	mock.output->caps.features&=~(WINDOW_FEATURE_KEYBOARD_INPUT|WINDOW_FEATURE_POINTER_INPUT);
+	check(fold_dock_step(&state)&&fold_layout_is(reader,state.bus_path,"tablet","unknown",0),
+		"unplugging them restores the tablet layout");
 	mock.output->caps.features&=~WINDOW_FEATURE_TOUCH_INPUT;
 	check(fold_dock_step(&state)&&fold_layout_is(reader,state.bus_path,"desktop","unknown",0),
 		"a published layout stays current after touch goes away");
@@ -5428,11 +5437,283 @@ out:
 	gui_window_client_close(&state.manager);
 }
 
+static bool tablet_refresh(wm_state*state){
+	state->output_check_ms=0;
+	return wm_refresh_output(state)==0;
+}
+
+static wm_frame*tablet_test_frame(uint32_t client_id,uint32_t frame_id){
+	wm_frame*frame=calloc(1,sizeof(*frame));
+	if(!frame)abort();
+	*frame=(wm_frame){
+		.client_id=client_id,.frame_id=frame_id,.client_birth=1,.frame_birth=2,
+		.client_x=100,.client_y=200,.client_width=900,.client_height=600,
+		.client_border_width=WM_BORDER_WIDTH,.alive=true,.visible=true,
+	};
+	return frame;
+}
+
+/* An open window loses its frame with the keyboard and mouse, and gets one with them. */
+static void test_tablet_frameless(void){
+	static wm_action_mock mock;
+	static wm_state state;
+	const uint32_t both=WINDOW_FEATURE_KEYBOARD_INPUT|WINDOW_FEATURE_POINTER_INPUT;
+	wm_frame*frames[2]={0};
+	size_t first;
+	wm_mock_state_init(&state,&mock);
+	if((state.bus=ipcbus_create())<0)abort();
+	state.fold_property=-1;
+	state.running=true;
+	shell_prefs_init(&state.prefs);
+	state.frames=frames;
+	state.frame_capacity=2;
+	mock.output->caps.features|=WINDOW_FEATURE_TOUCH_INPUT|WINDOW_FEATURE_PHYSICAL_SIZE|both;
+	mock.output->caps.width=2000;
+	mock.output->caps.height=1200;
+	mock.output->caps.width_mm=214;
+	mock.output->caps.height_mm=128;
+	mock.output->caps.dpi_x=mock.output->caps.dpi_y=240;
+	mock.sync_window=true;
+	mock.sync_info=(gui_window_manager_window){
+		.id=11,.birth=1,.owner_pid=1,.owner_tgid=1,.owner_uid=1,.owner_gid=1,.owner_bus=1,
+		.desktop_id=1,.x=100,.y=200,.width=900,.height=600,.opacity=255,.generation=1,
+		.border_width=WM_BORDER_WIDTH,.format=WINDOW_FORMAT_ARGB8888,
+		.flags=WINDOW_STATE_VISIBLE|WINDOW_STATE_OPAQUE,.title="app",
+	};
+	check(tablet_refresh(&state)&&state.form_factor==GUI_FORM_FACTOR_DESKTOP&&!state.mobile_layout,
+		"a tablet with a keyboard and a mouse is a desktop");
+	frames[0]=tablet_test_frame(11,21);
+	state.frame_count=1;
+	first=mock.count;
+	mock.output->caps.features&=~both;
+	check(tablet_refresh(&state)&&state.form_factor==GUI_FORM_FACTOR_TABLET&&
+		state.mobile_layout&&state.tablet_layout,
+		"without them it is a tablet, laid out like a phone");
+	check(!state.frame_count&&!mock.sync_info.x&&mock.sync_info.y==(int64_t)state.status_h&&
+		mock.sync_info.width==2000&&
+		mock.sync_info.height==1200-state.status_h-state.nav_h&&
+		wm_mock_action_since(&mock,first,WM_TEST_SET_BORDER,11,0),
+		"the open window loses its frame and border and fills the screen");
+	mock.sync_info.border_width=0;
+	mock.output->caps.features|=WINDOW_FEATURE_POINTER_INPUT;
+	check(tablet_refresh(&state)&&state.tablet_layout&&state.mobile_layout,
+		"a mouse alone keeps the tablet");
+	first=mock.count;
+	mock.output->caps.features|=WINDOW_FEATURE_KEYBOARD_INPUT;
+	check(tablet_refresh(&state)&&state.form_factor==GUI_FORM_FACTOR_DESKTOP&&!state.mobile_layout&&
+		mock.count>first&&mock.actions[first].action==WM_TEST_SET_BORDER&&
+		mock.actions[first].id==11&&mock.actions[first].width==WM_BORDER_WIDTH,
+		"with both again the open window gets the border its frame needs");
+	check(state.unframed_birth==1,"it is no new window, which would take the focus with its frame");
+	/* Turned as the keyboard and mouse go: a maximized window has no use for the desktop's new size. */
+	mock.sync_info.border_width=WM_BORDER_WIDTH;
+	frames[0]=tablet_test_frame(11,21);
+	frames[0]->maximized=frames[0]->normal_valid=true;
+	frames[0]->normal=(wm_frame_geometry){.x=100,.y=200,.width=900,.height=600};
+	state.frame_count=1;
+	first=mock.count=0;
+	mock.output->caps.features&=~both;
+	mock.output->caps.width=1200,mock.output->caps.height=2000;
+	mock.output->caps.width_mm=128,mock.output->caps.height_mm=214;
+	check(tablet_refresh(&state)&&state.tablet_layout&&state.mobile_layout&&!state.frame_count&&
+		mock.sync_info.width==1200&&mock.sync_info.height==2000-state.status_h-state.nav_h,
+		"a tablet turned as it is undocked has the window fill the screen");
+	for(size_t index=0;index<mock.count;index++)
+		if(mock.actions[index].action==WM_TEST_RESIZE&&mock.actions[index].id==11)first++;
+	check(first==1,"and gives it that size once, without the size of a desktop first");
+	mock.sync_info.border_width=0;
+	mock.output->caps.features|=both;
+	mock.output->caps.width=2000,mock.output->caps.height=1200;
+	mock.output->caps.width_mm=214,mock.output->caps.height_mm=128;
+	check(tablet_refresh(&state)&&!state.mobile_layout,"turned back and docked it is a desktop again");
+	state.prefs.mode=SHELL_PREFS_MODE_TABLET;
+	wm_state_apply_layout(&state);
+	check(state.form_factor==GUI_FORM_FACTOR_TABLET&&state.mobile_layout,
+		"the tablet mode a user chose holds with a keyboard and a mouse attached");
+	state.prefs.mode=SHELL_PREFS_MODE_DESKTOP;
+	mock.output->caps.features&=~both;
+	check(tablet_refresh(&state)&&state.form_factor==GUI_FORM_FACTOR_DESKTOP&&!state.mobile_layout,
+		"the desktop mode a user chose holds without them");
+	/* The shell is not told of such a panel, and shows its desktop. */
+	state.prefs.mode=SHELL_PREFS_MODE_AUTO;
+	mock.output->caps.features&=~WINDOW_FEATURE_PHYSICAL_SIZE;
+	mock.output->caps.width_mm=mock.output->caps.height_mm=0;
+	check(tablet_refresh(&state)&&state.form_factor==GUI_FORM_FACTOR_TABLET&&!state.mobile_layout,
+		"a wide touch panel of unknown size keeps the frames");
+	state.prefs.mode=SHELL_PREFS_MODE_TABLET;
+	wm_state_apply_layout(&state);
+	check(state.mobile_layout,"unless the user chose the tablet mode, which the shell knows");
+	wm_configuration_test_clear(&state);
+	ipcbus_destroy(state.bus);
+	gui_window_client_close(&state.manager);
+}
+
+/* Frames made for windows that were there go right over them, and leave the order as it was. */
+static void test_tablet_frame_order(void){
+	static const uint32_t order[]={11,21,13,12,22,14};
+	static wm_action_mock mock;
+	static wm_state state;
+	wm_frame*frames[2];
+	size_t raised=0;
+	bool same=true;
+	wm_mock_state_init(&state,&mock);
+	if((state.bus=ipcbus_create())<0)abort();
+	state.running=true;
+	state.output_width=1200;
+	state.output_height=800;
+	shell_prefs_init(&state.prefs);
+	frames[0]=tablet_test_frame(12,22);
+	frames[1]=tablet_test_frame(11,21);
+	state.frames=frames;
+	state.frame_count=state.frame_capacity=2;
+	wm_test_window_fixture=true;
+	wm_test_window_count=4;
+	for(uint32_t index=0;index<4U;index++)
+		wm_test_windows[index]=(gui_window_manager_window){
+			.id=11U+index,.birth=1,.index=index,.flags=WINDOW_STATE_VISIBLE,.desktop_id=1,
+			.x=100,.y=200,.width=900,.height=600,.border_width=WM_BORDER_WIDTH,.title="app",
+		};
+	wm_test_windows[0].z=1,wm_test_windows[1].z=3,wm_test_windows[2].z=2,wm_test_windows[3].z=9;
+	wm_test_windows[3].role=WINDOW_ROLE_SHELL;
+	wm_test_focused_id=state.raised_focus_id=state.reported_focus_id=12;
+	state.locked=state.frames_unstacked=true;
+	check(wm_state_step(&state,0)==0&&state.frames_unstacked&&
+		!wm_mock_action_since(&mock,0,WM_TEST_RAISE,11,0),"nothing is put over a lock");
+	state.locked=false;
+	mock.count=0;
+	check(wm_state_step(&state,0)==0&&!state.frames_unstacked&&wm_test_focused_id==12,
+		"new frames are put to their windows, and the focus stays");
+	for(size_t index=0;index<mock.count;index++){
+		if(mock.actions[index].action!=WM_TEST_RAISE)continue;
+		same=same&&raised<ARRAY_SIZE(order)&&mock.actions[index].id==order[raised];
+		raised++;
+	}
+	check(same&&raised==ARRAY_SIZE(order),"each is right over its own, in the order the windows had");
+	wm_test_window_fixture=false;
+	wm_test_window_count=0;
+	wm_test_focused_id=0;
+	free(frames[0]);
+	free(frames[1]);
+	wm_configuration_test_clear(&state);
+	ipcbus_destroy(state.bus);
+	gui_window_client_close(&state.manager);
+}
+
+/* Whether the window's way to or from the screen is an animation; waits for its end. */
+static bool tablet_moves(wm_state*state,uint32_t id,bool open){
+	uint64_t until=wm_now_ms()+2000U;
+	bool moves;
+	check((open?wm_test_show_window(state,id):
+		wm_dispatch_frame_request(state,WM_FRAME_REQUEST_MINIMIZE,id))==0,
+		open?"show the window":"put the window away");
+	moves=state->transition.active;
+	while(state->transition.active&&wm_now_ms()<until)if(wm_state_step(state,0)<0)break;
+	check(!state->transition.active&&
+		open==((wm_test_windows[id-11U].flags&WINDOW_STATE_VISIBLE)!=0),"the window gets there");
+	return moves;
+}
+
+/* An E-ink tablet has no frames either, but no animation: each picture of one takes a refresh. */
+static void test_tablet_eink(void){
+	static wm_action_mock mock;
+	static wm_state state;
+	static const shell_prefs_mode modes[]={SHELL_PREFS_MODE_TABLET,SHELL_PREFS_MODE_EINK};
+	wm_mock_state_init(&state,&mock);
+	if((state.bus=ipcbus_create())<0)abort();
+	state.fold_property=-1;
+	state.running=true;
+	shell_prefs_init(&state.prefs);
+	mock.output->caps.features|=WINDOW_FEATURE_TOUCH_INPUT|WINDOW_FEATURE_PHYSICAL_SIZE;
+	mock.output->caps.width=2000,mock.output->caps.height=1200;
+	mock.output->caps.width_mm=214,mock.output->caps.height_mm=128;
+	mock.output->caps.dpi_x=mock.output->caps.dpi_y=240;
+	wm_test_window_fixture=true;
+	for(size_t index=0;index<ARRAY_SIZE(modes);index++){
+		const bool moving=modes[index]!=SHELL_PREFS_MODE_EINK;
+		wm_test_window_count=2;
+		for(uint32_t id=0;id<2U;id++)
+			wm_test_windows[id]=(gui_window_manager_window){
+				.id=11U+id,.birth=1U+id,.index=id,.flags=WINDOW_STATE_OPAQUE,.desktop_id=1,
+				.width=2000,.height=1000,.opacity=255,.title="app",
+			};
+		state.prefs.mode=modes[index];
+		check(tablet_refresh(&state),"read the tablet's panel");
+		wm_state_apply_layout(&state);
+		check(state.form_factor==GUI_FORM_FACTOR_TABLET&&state.mobile_layout&&!state.frame_count,
+			moving?"a tablet has no frames":"an E-ink tablet has no frames");
+		check(tablet_moves(&state,11,true)==moving,
+			moving?"a window opens with an animation":"on E-ink a window opens at once");
+		check(tablet_moves(&state,12,true)==moving,
+			moving?"and another over it":"and another over it, too");
+		check(tablet_moves(&state,12,false)==moving,
+			moving?"a window goes away with an animation":"on E-ink a window goes away at once");
+		check(tablet_moves(&state,12,true)==moving,
+			moving?"it comes back with one":"it comes back at once");
+	}
+	wm_test_window_fixture=false;
+	wm_test_window_count=0;
+	wm_test_focused_id=0;
+	wm_configuration_test_clear(&state);
+	ipcbus_destroy(state.bus);
+	gui_window_client_close(&state.manager);
+}
+
+/* Only a side of the split and a floating window have a frame, and lose it when that ends. */
+static void test_tablet_split_frames(void){
+	static wm_action_mock mock;
+	static wm_state state;
+	wm_frame*frames[2]={0};
+	wm_mock_state_init(&state,&mock);
+	if((state.bus=ipcbus_create())<0)abort();
+	state.running=true;
+	state.output_width=1200;
+	state.output_height=800;
+	state.manager.manager_claimed=true;
+	shell_prefs_init(&state.prefs);
+	state.prefs.mode=SHELL_PREFS_MODE_TABLET;
+	wm_state_apply_layout(&state);
+	frames[0]=tablet_test_frame(11,21);
+	frames[1]=tablet_test_frame(12,22);
+	state.frames=frames;
+	state.frame_count=state.frame_capacity=2;
+	check(!wm_tablet_window_framed(&state,11)&&!wm_tablet_window_framed(&state,12),
+		"a tablet's window has no frame of its own");
+	check(wm_tablet_split_begin(&state,11,12,5000)==0&&
+		wm_tablet_window_framed(&state,11)&&wm_tablet_window_framed(&state,12)&&
+		!wm_tablet_window_framed(&state,13)&&!state.frames_stale,
+		"both sides of a split are framed, and no other window");
+	check(wm_frame_toggle_maximize(&state,frames[0])==0&&!state.tablet_split.active&&
+		!wm_tablet_window_framed(&state,11)&&!wm_tablet_window_framed(&state,12)&&
+		state.frames_stale&&wm_state_poll_timeout(&state,-1)==16,
+		"maximizing a side ends the split, and both frames are to go at the next step");
+	state.frames_stale=false;
+	check(wm_tablet_float_begin(&state,11)==0&&wm_tablet_window_framed(&state,11)&&
+		!wm_tablet_window_framed(&state,12),
+		"a floating window is framed");
+	check(wm_frame_toggle_maximize(&state,frames[0])==0&&
+		!wm_tablet_window_framed(&state,11)&&state.frames_stale,
+		"maximizing it takes the frame away");
+	check(wm_tablet_float_begin(&state,11)==0,"it can float again");
+	state.prefs.mode=SHELL_PREFS_MODE_DESKTOP;
+	wm_state_apply_layout(&state);
+	state.prefs.mode=SHELL_PREFS_MODE_TABLET;
+	wm_state_apply_layout(&state);
+	check(!wm_tablet_window_framed(&state,11),"a stay on the desktop ends the floating");
+	free(frames[0]);
+	free(frames[1]);
+	ipcbus_destroy(state.bus);
+	gui_window_client_close(&state.manager);
+}
+
 int window_manager_tablet_split_selftest_main(int argc,char**argv){
 	(void)argc;(void)argv;
 	failures=0;
 	test_tablet_split_layout();
 	test_tablet_split_manager();
+	test_tablet_frameless();
+	test_tablet_frame_order();
+	test_tablet_eink();
+	test_tablet_split_frames();
 	test_fold_notifications();
 	test_fold_dock();
 	if(failures){
@@ -8193,6 +8474,7 @@ static void test_window_reference_lifetime(void){
 extern int wm_test_scene_ipc(unsigned output);
 extern int wm_test_scene_shell(unsigned output);
 extern int wm_test_scene_first_frame(unsigned output);
+extern int wm_test_scene_frames(unsigned output);
 
 static void test_scene_owner(void){
 	gui_window_manager_window surface={.owner_uid=991,.owner_tgid=25,.owner_bus=7,.birth=13};
@@ -8467,6 +8749,7 @@ int main(int argc,char**argv){
 	if(argc==11&&!strcmp(argv[1],"--input-caller"))return wm_test_input_caller_main(argv);
 	if(argc==2&&!strcmp(argv[1],"--scene-ipc"))return wm_test_scene_ipc(0);
 	if(argc==2&&!strcmp(argv[1],"--scene-first-frame"))return wm_test_scene_first_frame(0);
+	if(argc==2&&!strcmp(argv[1],"--scene-frames"))return wm_test_scene_frames(0);
 	if(argc==3&&!strcmp(argv[1],"--scene-shell"))return wm_test_scene_shell((unsigned)strtoul(argv[2],NULL,10));
 	if(argc==2&&!strcmp(argv[1],"--deferred-activation")){
 		return window_manager_activation_selftest_main(argc,argv);

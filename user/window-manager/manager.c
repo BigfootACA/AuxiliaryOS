@@ -664,7 +664,8 @@ static int wm_configuration_value(
 	uint32_t content_height=window->height;
 	uint32_t layout_width=content_width;
 	uint32_t layout_height=content_height;
-	if(state->mobile_layout&&!(window->flags&WINDOW_STATE_MANAGER)&&
+	if(state->mobile_layout&&!wm_tablet_window_framed(state,window->id)&&
+		!(window->flags&WINDOW_STATE_MANAGER)&&
 		!wm_is_shell_chrome(window)&&!wm_is_fullscreen(state,(wm_window_ref){window->id,window->birth})&&
 		wm_transient_index(state,(wm_window_ref){window->id,window->birth})<0){
 		uint32_t persistent_bottom=state->nav_h;
@@ -674,7 +675,7 @@ static int wm_configuration_value(
 	}
 	if(gui_layout_measure(layout_width,layout_height,dpi,&metrics)<0)return -1;
 	desktop=state->form_factor==GUI_FORM_FACTOR_TV?"tv":
-		state->mobile_layout?"phone":state->tablet_layout?"tablet":"desktop";
+		state->tablet_layout?"tablet":state->mobile_layout?"phone":"desktop";
 	*configuration=(gui_window_configuration){
 		.output_generation=state->output_generation,
 		.x=window->x,.y=window->y,
@@ -1138,7 +1139,7 @@ int wm_handle_global_key(wm_state*state,const struct window_event*event){
 	if(!(frame=wm_find_client(state,event->window_id)))return 0;
 	if(code==KEY_TAB&&state->alt_pressed)return wm_cycle_frame(state,frame);
 	if(!state->meta_pressed)return 0;
-	if(state->mobile_layout&&(code==KEY_LEFT||code==KEY_RIGHT||
+	if(!wm_state_allows_frames(state)&&(code==KEY_LEFT||code==KEY_RIGHT||
 		code==KEY_UP||code==KEY_DOWN))return 0;
 	switch(code){
 	case KEY_Q:
@@ -1181,7 +1182,7 @@ int wm_watch_route_axis(wm_state*state,const struct window_event*event){
 	return 1;
 }
 
-static bool wm_is_frame_window(const wm_state*state,uint32_t id){
+bool wm_is_frame_window(const wm_state*state,uint32_t id){
 	for(size_t index=0;index<state->frame_count;index++)
 		if(state->frames[index]&&state->frames[index]->alive&&
 			state->frames[index]->frame_id==id)return true;
@@ -1532,13 +1533,32 @@ static uint32_t wm_ime_height_for(const wm_state *state, bool terminal)
 	return h;
 }
 
+/* Whether the shell is not told the form factor of a panel, see wm_fold_publish, and goes by its shape. */
+static bool wm_shell_untold(const wm_state*state){
+	return state->fold_property<0&&!state->hinge_path[0]&&(!state->display_info.touch||
+		(state->output_features&WINDOW_FEATURE_EXTERNAL_OUTPUT)||(!state->display_info.physical_size&&
+		state->display_info.firmware_form_factor==WINDOW_FORM_FACTOR_UNKNOWN));
+}
+
+/* The desktop layout comes back: the windows there are get frames now, but are not new. */
+static void wm_note_unframed(wm_state*state){
+	gui_window_manager_status status;
+	gui_window_manager_window window;
+	if(gui_window_client_manager_status(&state->manager,&status)<0)return;
+	for(uint32_t index=0;index<status.window_count;index++)
+		if(gui_window_client_manager_window(&state->manager,0,index,0,0,&window)==0&&
+			window.birth>state->unframed_birth)state->unframed_birth=window.birth;
+}
+
 static void wm_recompute_layout(wm_state*state){
 	gui_display_info info;
 	gui_watch_display watch_display;
 	shell_prefs_mode mode;
 	uint32_t status,nav,gap;
 	shell_prefs prefs;
+	bool unframed;
 	if(!state)return;
+	unframed=state->mobile_layout;
 	mode=state->mode_set?state->output_mode:state->prefs.mode;
 	prefs=state->prefs;
 	if(shell_prefs_mode_is_car(mode)&&prefs.dpi<160U)prefs.dpi=160U;
@@ -1566,10 +1586,17 @@ static void wm_recompute_layout(wm_state*state){
 		&state->display_info
 	);
 	gui_form_factor_policy_init(&state->form_policy,state->form_factor);
-	/* A television runs one task at a time like a phone, with no bars of its own. */
-	state->mobile_layout=state->form_factor==GUI_FORM_FACTOR_PHONE||
-		state->form_factor==GUI_FORM_FACTOR_TV;
+	/* Without decorations one task fills the screen at a time; a television has no bars either. */
+	state->mobile_layout=!state->form_policy.decorations;
 	state->tablet_layout=state->form_factor==GUI_FORM_FACTOR_TABLET;
+	/* Under a shell that shows its desktop there, a window without a frame could not be closed. */
+	if(state->tablet_layout&&mode==SHELL_PREFS_MODE_AUTO&&wm_shell_untold(state)&&
+		!shell_prefs_mode_is_mobile(mode,state->output_width,state->output_height))
+		state->mobile_layout=false;
+	if(unframed&&!state->mobile_layout)wm_note_unframed(state);
+	if(!state->tablet_layout)
+		for(size_t index=0;index<state->frame_count;index++)
+			if(state->frames[index])state->frames[index]->floating=false;
 	if(state->form_factor==GUI_FORM_FACTOR_TV){
 		state->status_h=state->nav_h=0;
 		state->status_chrome_h=state->nav_chrome_h=0;
@@ -1924,6 +1951,8 @@ static int wm_transient_recenter_all(wm_state*state){
 	return 0;
 }
 
+static bool wm_should_decorate(const wm_state*state,const gui_window_manager_window*window);
+
 static int wm_prepare_output_reflow(wm_state*state){
 	if(!state)return -1;
 	/* A fullscreen reference can outlive its removal event; discard only an exact stale ref. */
@@ -1938,14 +1967,17 @@ static int wm_prepare_output_reflow(wm_state*state){
 		wm_state_forget_window(state,target);
 	}
 	/* Mobile output sync removes desktop chrome; do not ask workarea reflow to fit it. */
-	if(state->mobile_layout)return 0;
+	if(!wm_state_allows_frames(state))return 0;
 	for(size_t index=0;index<state->frame_count;index++){
 		wm_frame*frame=state->frames[index];
 		gui_window_manager_window window;
 		wm_window_ref target;
 		if(!frame||!frame->alive)continue;
 		target=(wm_window_ref){frame->client_id,frame->client_birth};
-		if(wm_manager_query_ref(state,target,&window)==0)continue;
+		if(wm_manager_query_ref(state,target,&window)==0){
+			frame->leaving=!wm_should_decorate(state,&window);
+			continue;
+		}
 		if(!wm_target_gone(errno))return -1;
 		wm_destroy_frame(state,frame);
 		wm_state_forget_window(state,target);
@@ -2014,7 +2046,7 @@ int wm_refresh_output(wm_state*state){
 	if(old_width&&old_height&&
 		(old_width!=state->output_width||old_height!=state->output_height)){
 		if(wm_prepare_output_reflow(state)<0)goto restore_output;
-		if(!state->mobile_layout&&wm_state_reflow_output(state)<0)goto restore_output;
+		if(wm_state_allows_frames(state)&&wm_state_reflow_output(state)<0)goto restore_output;
 		for(size_t index=0;index<state->fullscreen_count;index++){
 			wm_window_ref target=state->fullscreen_refs[index];
 			if(wm_manager_resize_ref(
@@ -2079,7 +2111,7 @@ static bool wm_should_decorate(
 	if(wm_transient_index(state,(wm_window_ref){window->id,window->birth})>=0)return false;
 	if(wm_is_frame_window(state,window->id))return false;
 	if(wm_is_shell_chrome(window)||wm_is_fullscreen(state,(wm_window_ref){window->id,window->birth}))return false;
-	if(state->mobile_layout)return false;
+	if(state->mobile_layout&&!wm_tablet_window_framed(state,window->id))return false;
 	if(!wm_frame_size_allows_decoration(window->width,window->height))return false;
 	minimum=*window;
 	minimum.width=WM_MIN_CLIENT_WIDTH;
@@ -3224,7 +3256,7 @@ static void wm_transition_finish(wm_state*state,bool force){
 	state->activity_pending=true;
 	if(tr.leaving)wm_lock_left(state);
 	if(!tr.closing)wm_bus_ime_update(state);
-	if(!tr.closing&&state->mobile_layout){
+	if(!tr.closing&&state->mobile_layout&&!wm_tablet_window_framed(state,tr.target.id)){
 		gui_window_manager_window window;
 		wm_frame_geometry rest = {0};
 		bool ime_pending=!state->ime_visible&&!state->keyboards&&
@@ -4038,6 +4070,7 @@ static void wm_raise_if_focus_changed(wm_state*state){
 			(void)wm_restack_cursor(state);
 		return;
 	}
+	wm_tablet_split_raise(state,focus_id);
 	if(wm_restack_frame(state,focused)==0){
 		if(transient_child.id){
 			focus_ref=(wm_window_ref){focus_id,0};
@@ -4288,8 +4321,9 @@ static void wm_retry_frame_activations(wm_state*state){
 	}
 }
 
+/* activate: the client is new here, and is to get the focus. */
 static int wm_create_frame(
-	wm_state*state,const gui_window_manager_window*client
+	wm_state*state,const gui_window_manager_window*client,bool activate
 ){
 	wm_frame*frame=NULL;
 	wm_frame_geometry target;
@@ -4402,6 +4436,7 @@ static int wm_create_frame(
 		errno=saved;
 		return -1;
 	}
+	if(!activate)return 0;
 	/*
 	 * Kernel focus stays on the previous client until a click. Raising the
 	 * focused window every step then restacks that older client over this
@@ -4436,7 +4471,17 @@ static int wm_update_frame_pinned(
 		wm_destroy_frame(state,frame);
 		frame=NULL;
 	}
-	if(!frame)return wm_should_decorate(state,client)?wm_create_frame(state,client):0;
+	if(!frame){
+		bool fresh=client->birth>state->unframed_birth;
+		if(!wm_should_decorate(state,client))return 0;
+		if(wm_create_frame(state,client,fresh)<0)return -1;
+		if(!fresh&&wm_find_client(state,client->id)){
+			/* What has the focus goes back on top at once, the others as they were below it. */
+			wm_keep_under_focus(state);
+			state->frames_unstacked=true;
+		}
+		return 0;
+	}
 	if(!wm_should_decorate(state,client)){
 		wm_destroy_frame(state,frame);
 		return 0;
@@ -4506,6 +4551,89 @@ static int wm_update_frame(wm_state*state,const gui_window_manager_window*client
 	state->manager.manager_target_id=id;
 	state->manager.manager_target_birth=birth;
 	return r;
+}
+
+static int wm_read_scene(
+	wm_state*state,gui_window_manager_status*status,gui_window_manager_window**scene
+);
+
+static int wm_compare_depth(const void*first,const void*second){
+	const gui_window_manager_window*a=first,*b=second;
+	return a->z<b->z?-1:a->z>b->z;
+}
+
+/*
+ * Puts each frame right over its window, with the windows in the order they have. Nothing rises
+ * over what holds the screen: that waits until it is gone.
+ */
+static int wm_stack_frames(wm_state*state){
+	gui_window_manager_status status;
+	gui_window_manager_window*windows=NULL;
+	bool started=false;
+	if(state->locked||state->output_locked||state->modal_id||state->kiosk.active)return 0;
+	if(wm_read_scene(state,&status,&windows)<0)return -1;
+	for(uint32_t index=0;index<status.window_count;index++)
+		if(wm_window_holds_screen(state,&windows[index])){
+			free(windows);
+			return 0;
+		}
+	state->frames_unstacked=false;
+	if(status.window_count)
+		qsort(windows,status.window_count,sizeof(*windows),wm_compare_depth);
+	for(uint32_t index=0;index<status.window_count;index++){
+		const gui_window_manager_window*window=&windows[index];
+		wm_frame*frame;
+		if(wm_is_frame_window(state,window->id))continue;
+		frame=wm_find_client(state,window->id);
+		started=started||frame;
+		if(!started)continue;
+		(void)wm_manager_restack_ref(state,(wm_window_ref){window->id,window->birth});
+		if(frame)(void)wm_manager_restack(state,frame->frame_id);
+	}
+	free(windows);
+	(void)wm_restack_cursor(state);
+	return 0;
+}
+
+static int wm_query_client(wm_state*state,uint32_t id,gui_window_manager_window*window){
+	return gui_window_client_manager_window(
+		&state->manager,WINDOW_QUERY_BY_ID,0,id,0,window
+	);
+}
+
+wm_frame*wm_frame_obtain(wm_state*state,uint32_t client_id){
+	gui_window_manager_window window;
+	wm_frame*frame=wm_find_client(state,client_id);
+	if(frame)return frame;
+	if(!state->mobile_layout||!state->tablet_layout){errno=ENOENT;return NULL;}
+	if(state->transition.active&&state->transition.target.id==client_id)
+		wm_transition_finish(state,true);
+	if(wm_query_client(state,client_id,&window)<0)return NULL;
+	if((window.flags&(WINDOW_STATE_MANAGER|WINDOW_STATE_NO_INPUT))||wm_is_shell_chrome(&window)||
+		wm_is_frame_window(state,client_id)||
+		wm_is_fullscreen(state,(wm_window_ref){window.id,window.birth})||
+		wm_transient_index(state,(wm_window_ref){window.id,window.birth})>=0||
+		!wm_frame_size_allows_decoration(window.width,window.height)){
+		errno=ENOENT;
+		return NULL;
+	}
+	if(window.border_width!=WM_BORDER_WIDTH&&(wm_manager_set_border(
+		state,client_id,WM_BORDER_WIDTH,
+		wm_border_argb((window.flags&WINDOW_STATE_FOCUSED)!=0)
+	)<0||wm_query_client(state,client_id,&window)<0))return NULL;
+	if(wm_create_frame(state,&window,false)<0)return NULL;
+	frame=wm_find_client(state,client_id);
+	if(!frame)errno=EAGAIN;
+	return frame;
+}
+
+void wm_frame_release(wm_state*state,uint32_t client_id){
+	gui_window_manager_window window;
+	wm_frame*frame=wm_find_client(state,client_id);
+	if(frame)wm_destroy_frame(state,frame);
+	if(wm_query_client(state,client_id,&window)<0)return;
+	if(!(window.flags&WINDOW_STATE_VISIBLE)||wm_apply_mobile_inset(state,&window)<0)
+		state->frames_stale=true;
 }
 
 static int wm_remove_client(wm_state*state,uint32_t client_id){
@@ -5395,9 +5523,7 @@ static void wm_fold_publish(wm_state*state){
 	 * A panel neither measured nor described is left to the shell. Once published, keep it current.
 	 * Applications cannot read the chosen mode: tell them which layout a television runs.
 	 */
-	if(state->fold_property<0&&!state->hinge_path[0]&&!tv&&(!state->display_info.touch||
-		(state->output_features&WINDOW_FEATURE_EXTERNAL_OUTPUT)||(!state->display_info.physical_size&&
-		state->display_info.firmware_form_factor==WINDOW_FORM_FACTOR_UNKNOWN)))return;
+	if(!tv&&wm_shell_untold(state))return;
 	posture=wm_fold_selected_posture(state);
 	if(posture==GUI_FOLD_TABLETOP&&state->tablet_layout&&
 		wm_frame_workspace_geometry(state,&workspace)==0&&
@@ -8727,7 +8853,7 @@ int wm_state_poll_timeout(const wm_state*state,int timeout_ms){
 	int limit=timeout_ms;
 	if(!state)return timeout_ms;
 	if(state->show_count)return 0;
-	if(state->activity_pending&&(limit<0||limit>16))limit=16;
+	if((state->activity_pending||state->frames_stale)&&(limit<0||limit>16))limit=16;
 	if(state->cursor_restack_pending||state->launcher_restack_pending)
 		if(limit<0||limit>16)limit=16;
 	for(size_t index=0;index<state->frame_count;index++){
@@ -8904,6 +9030,15 @@ int wm_state_step(wm_state*state,int timeout_ms){
 	wm_cursor_sync(state);
 	if(state->bus>=0&&ipcbus_poll(state->bus,0)<0&&errno!=EINTR)return -1;
 	wm_raise_if_focus_changed(state);
+	if(state->frames_stale){
+		state->frames_stale=false;
+		if(wm_sync_all(state)<0){
+			if(errno!=EAGAIN&&!wm_target_gone(errno))return -1;
+			state->frames_stale=true;
+		}
+	}
+	/* Tried again with the next sync. */
+	if(state->frames_unstacked&&wm_stack_frames(state)<0)state->frames_stale=true;
 	if(state->activity_pending||(state->changes&WM_CHANGE_WINDOWS)){
 		if(state->transition.active&&!state->transition.waiting_first_frame)
 			state->activity_pending=true;

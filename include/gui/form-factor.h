@@ -46,6 +46,8 @@ typedef struct gui_display_info{
 	bool touch;
 	bool stylus;
 	bool keyboard;
+	/* A mouse or a touchpad. */
+	bool pointer;
 	/* A keyboard docks this output's chassis. */
 	bool keyboard_dock;
 	gui_fold_posture posture;

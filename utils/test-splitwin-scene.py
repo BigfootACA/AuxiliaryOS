@@ -63,7 +63,7 @@ def check_first_frame(guest, path):
     """The Scene tells an App's first frame in every layout, whatever else is quiet."""
     failed = []
     for mode in ("desktop", "mobile", "tablet", "mobile", "desktop"):
-        policy = "mobile" if mode == "mobile" else "desktop"
+        policy = "desktop" if mode == "desktop" else "mobile"
         guest.call("/system/config", "Set", {"path": "/desktop/shell/mode", "value": mode})
         wait_scene(guest, path, lambda scene: scene["policy"] == policy, f"the {mode} layout")
         output = guest.command("window-manager-selftest --scene-first-frame 2>&1; true")
@@ -71,6 +71,27 @@ def check_first_frame(guest, path):
         if "splitwin first frame: Scene has frame" not in output:
             failed.append(mode)
     assert not failed, f"the Scene missed the first frame in {failed}"
+
+
+def check_new_frames(guest, path):
+    """The windows of a tablet get frames as it is docked, and keep the focus and the order they had."""
+    log = "/tmp/splitwin-frames.log"
+
+    def wait_log(text):
+        for _ in Wait(text, 90).poll(guest.wait_diagnostics):
+            output = guest.command(f"cat {log}")
+            assert " failed (" not in output, output
+            if text in output:
+                return
+            time.sleep(0.2)
+
+    guest.call("/system/config", "Set", {"path": "/desktop/shell/mode", "value": "tablet"})
+    wait_scene(guest, path, lambda scene: scene["policy"] == "mobile", "the tablet layout")
+    guest.command(f"window-manager-selftest --scene-frames >{log} 2>&1 &")
+    wait_log("splitwin frames: ready")
+    guest.call("/system/config", "Set", {"path": "/desktop/shell/mode", "value": "desktop"})
+    wait_scene(guest, path, lambda scene: scene["policy"] == "desktop", "the desktop layout")
+    wait_log("splitwin frames: the focus and the order stay")
 
 
 def main():
@@ -104,6 +125,7 @@ def main():
             raise AssertionError("an external property write was accepted")
         check_principal(guest, guest.command("window-manager-selftest --scene-ipc"))
         check_first_frame(guest, path)
+        check_new_frames(guest, path)
         guest.command("touch /tmp/splitwin-scene-shell")
         guest.command("rm /bin/desktopd && ln -s /kifs/bin/ktests /bin/desktopd")
         guest.call("/test/window-output", "Add")

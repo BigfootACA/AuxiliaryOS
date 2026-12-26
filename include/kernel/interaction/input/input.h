@@ -804,6 +804,8 @@ extern bool input_is_typing_keyboard(input_dev*dev);
 extern unsigned input_count_typing_keyboards(void);
 /* How many of the attached typing keyboards dock the chassis. */
 extern unsigned input_count_keyboard_docks(void);
+/* The attached mice and touchpads. */
+extern unsigned input_count_pointers(void);
 /* Static role facts, or zero while an attached source is unavailable. */
 extern uint32_t input_get_ime_roles(input_dev*dev);
 extern const char*input_ime_role_name(input_ime_role role);

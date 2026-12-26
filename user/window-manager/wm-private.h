@@ -304,6 +304,10 @@ struct wm_frame{
 	bool visible;
 	/* Made hidden, so the activation every new window gets waits until it shows. */
 	bool activate_on_show;
+	/* Set floating on a tablet, whose other windows fill the screen without a frame. */
+	bool floating;
+	/* The changed output has no place for it: the next sync takes it away and sizes the window. */
+	bool leaving;
 	bool chrome_pending;
 	bool dragging;
 	bool resizing;
@@ -518,8 +522,16 @@ struct wm_state{
 	uint32_t safe_bottom;
 	bool safe_area_published;
 	uint32_t ime_h;
+	/* A window fills the screen and opens, closes and switches with a transition: all but Desktop. */
 	bool mobile_layout;
+	/* A mobile layout whose windows can still be framed, side by side or floating. */
 	bool tablet_layout;
+	/* A tablet's split or floating window ended, and its frames are still to go. */
+	bool frames_stale;
+	/* The newest window there was as frames came back: up to it a window gets one, but not the focus. */
+	uint64_t unframed_birth;
+	/* Such frames were made on top, and are still to be put to their windows. */
+	bool frames_unstacked;
 	bool fullscreen_nav_override;
 	bool ime_visible;
 	bool ime_terminal;
@@ -751,6 +763,11 @@ static inline shell_prefs_mode wm_effective_mode(const wm_state*state){
 	return state->mode_set?state->output_mode:state->prefs.mode;
 }
 
+/* Whether this layout has a work area to put framed windows in. */
+static inline bool wm_state_allows_frames(const wm_state*state){
+	return !state->mobile_layout||state->tablet_layout;
+}
+
 /* bus_path: where on the bus to serve, WM_BUS_PREFIX and the output's index for NULL. */
 extern int wm_state_open(wm_state*state,unsigned output,const char*bus_path,bool once,const shell_prefs_mode*mode);
 extern int wm_state_publish_ready(wm_state*state);
@@ -904,6 +921,14 @@ extern int wm_tablet_split_begin(
 extern int wm_tablet_split_set_ratio(wm_state*state,uint32_t ratio);
 extern int wm_tablet_split_apply(wm_state*state);
 extern bool wm_tablet_split_contains(const wm_state*state,uint32_t client_id);
+/* A window that fills the screen may be over the other side: raises that along with this one. */
+extern void wm_tablet_split_raise(wm_state*state,uint32_t client_id);
+/* Whether a tablet frames this window: it has a side of the split, or floats. */
+extern bool wm_tablet_window_framed(const wm_state*state,uint32_t client_id);
+/* The window's frame, made for it when a tablet shows it without one; the focus stays where it is. */
+extern wm_frame*wm_frame_obtain(wm_state*state,uint32_t client_id);
+/* Takes back a frame that came to nothing, and lets the window fill the screen again. */
+extern void wm_frame_release(wm_state*state,uint32_t client_id);
 extern void wm_tablet_split_reconcile(wm_state*state);
 extern void wm_tablet_split_forget(wm_state*state,uint32_t client_id);
 extern int wm_tablet_float_begin(wm_state*state,uint32_t client_id);
@@ -967,6 +992,7 @@ extern int wm_manager_set_visible(wm_state*state,uint32_t id,bool visible);
 extern void wm_note_bottom_edge(wm_state*state,int64_t global_y);
 /* The shell.s own surfaces and overlays, which the manager neither frames nor moves. */
 extern bool wm_is_shell_chrome(const gui_window_manager_window*window);
+extern bool wm_is_frame_window(const wm_state*state,uint32_t id);
 extern bool wm_is_system_window(const gui_window_manager_window*window,const char*title);
 extern bool wm_window_holds_screen(const wm_state*state,const gui_window_manager_window*window);
 extern wm_frame*wm_focus_successor(wm_state*state);

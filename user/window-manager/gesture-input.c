@@ -569,7 +569,7 @@ static bool wm_gesture_window_eligible(
 		!(window->flags&WINDOW_STATE_MANAGER)&&window->desktop_id==desktop&&
 		window->id!=state->shell_window_id&&
 		window->id!=state->apps_launcher_id&&window->id!=state->ime_window_id&&
-		!wm_is_shell_chrome(window);
+		!wm_is_frame_window(state,window->id)&&!wm_is_shell_chrome(window);
 }
 
 static int wm_gesture_set_geometry(
@@ -647,6 +647,8 @@ int wm_gesture_split_windows(wm_state*state){
 	if(extra->float_id)return 0;
 	if(gui_window_client_manager_status(&state->manager,&status)<0)return -1;
 	if(!status.focused_id||status.focused_id==WINDOW_UAPI_ID_AUTO)return 0;
+	/* A tablet's split has its own frames and divider. */
+	if(state->tablet_split.active||wm_tablet_window_framed(state,status.focused_id))return 0;
 	if(gui_window_client_manager_window(&state->manager,WINDOW_QUERY_BY_ID,0,
 		status.focused_id,status.generation,&focused)<0)return errno==ENOENT?0:-1;
 	if(!wm_gesture_window_eligible(state,&focused,focused.desktop_id)||
@@ -671,6 +673,7 @@ int wm_gesture_split_windows(wm_state*state){
 			continue;
 		}
 		if(candidate.id==focused.id)continue;
+		if(wm_tablet_window_framed(state,candidate.id))continue;
 		if(wm_gesture_window_eligible(state,&candidate,focused.desktop_id)&&
 			candidate.width>=160U&&candidate.height>=160U&&
 			(candidate.capabilities&WINDOW_WINDOW_CAPABILITY_RESIZE)&&
@@ -727,6 +730,7 @@ int wm_gesture_float_window(wm_state*state){
 	if(extra->split_ids[0]||extra->split_ids[1])return 0;
 	if(gui_window_client_manager_status(&state->manager,&status)<0)return -1;
 	if(!status.focused_id||status.focused_id==WINDOW_UAPI_ID_AUTO)return 0;
+	if(state->tablet_split.active||wm_tablet_window_framed(state,status.focused_id))return 0;
 	if(gui_window_client_manager_window(&state->manager,WINDOW_QUERY_BY_ID,0,
 		status.focused_id,status.generation,&focused)<0)return errno==ENOENT?0:-1;
 	if(!wm_gesture_window_eligible(state,&focused,focused.desktop_id)||
@@ -738,6 +742,7 @@ int wm_gesture_float_window(wm_state*state){
 			if(gui_window_client_manager_window(&state->manager,0,index,0,
 				status.generation,&target_window)<0)continue;
 			if(target_window.id==focused.id)continue;
+			if(wm_tablet_window_framed(state,target_window.id))continue;
 			if(!wm_gesture_window_eligible(state,&target_window,focused.desktop_id)||
 				target_window.width<160U||target_window.height<160U||
 				!(target_window.capabilities&WINDOW_WINDOW_CAPABILITY_RESIZE)||

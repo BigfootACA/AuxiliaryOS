@@ -16,6 +16,7 @@
 extern int wm_test_scene_ipc(unsigned output);
 extern int wm_test_scene_shell(unsigned output);
 extern int wm_test_scene_first_frame(unsigned output);
+extern int wm_test_scene_frames(unsigned output);
 
 static int scene_ipc_window(gui_window_client*client,unsigned output,uint32_t requested,const char*title,gui_window_info*info){
 	gui_window_create_options options={
@@ -584,6 +585,124 @@ int wm_test_scene_first_frame(unsigned output){
 out:
 	if(status)fprintf(stderr,"splitwin first frame: %s failed (%s)\n",step,strerror(errno));
 	(void)gui_window_client_close(&app);
+	return status;
+}
+
+/* A window with its content; show leaves it to the manager, as an application does. */
+static int scene_window(gui_window_client*client,unsigned output,const char*title,gui_window_info*info){
+	gui_window_create_options options={
+		.id=WINDOW_UAPI_ID_AUTO,.desktop_id=WINDOW_UAPI_DESKTOP_ACTIVE,
+		.width=640,.height=400,.format=WINDOW_FORMAT_ARGB8888,.opacity=255,
+	};
+	gui_window_client_init(client);
+	return gui_window_client_open(client,output)<0||gui_window_client_create(client,&options,NULL)<0||
+		gui_window_client_set_title(client,title)<0||gui_window_client_get_info(client,info)<0?-1:0;
+}
+
+/* How often the window was given the focus since the last look. */
+static unsigned scene_focused(gui_window_client*client){
+	struct window_event event;
+	unsigned count=0;
+	while(gui_window_client_next_event(client,&event)>0)
+		if(event.type==WINDOW_EVENT_KEYBOARD_FOCUS_IN)count++;
+	return count;
+}
+
+/* Another application: shows its window when told, then tells how it fares each time it is asked. */
+static void scene_other_application(unsigned output,const char*path,int in,int out){
+	struct{gui_window_info info;unsigned focused;}report={0};
+	gui_window_client client;
+	char order;
+	if(scene_window(&client,output,"Splitwin other",&report.info)<0||
+		write(out,&report,sizeof(report))!=sizeof(report))_exit(1);
+	while(read(in,&order,1)==1){
+		if(order=='s'&&gui_wm_client_show(path,report.info.id)<0)_exit(1);
+		if(gui_window_client_get_info(&client,&report.info)<0)_exit(1);
+		report.focused=scene_focused(&client);
+		if(write(out,&report,sizeof(report))!=sizeof(report))_exit(1);
+	}
+	_exit(0);
+}
+
+/*
+ * Windows open in the tablet layout get frames as the desktop comes: that is no new window, and
+ * neither takes the focus nor changes the order. Two of one application, one of another, one hidden.
+ */
+int wm_test_scene_frames(unsigned output){
+	static gui_window_client client[3];
+	struct{gui_window_info info;unsigned focused;}other={0};
+	gui_window_info info[3];
+	char path[GUI_WINDOW_PATH_MAX];
+	const char*step="open the windows";
+	int to[2]={-1,-1},from[2]={-1,-1},status=1;
+	unsigned opened=0,taken,quiet=0;
+	uint64_t frame,revision=0,last=0;
+	pid_t child=-1;
+	if(gui_wm_client_path(output,path,sizeof(path))<0||pipe(to)<0||pipe(from)<0)goto out;
+	if(!(child=fork())){
+		close(to[1]);
+		close(from[0]);
+		scene_other_application(output,path,to[0],from[1]);
+	}
+	close(to[0]);
+	close(from[1]);
+	to[0]=from[1]=-1;
+	if(child<0)goto out;
+	/* Made in this order, but shown with the first on top: the manager goes through them as made. */
+	for(;opened<ARRAY_SIZE(client);opened++)if(scene_window(&client[opened],output,
+		opened==0?"Splitwin focused":opened==1?"Splitwin below":"Splitwin hidden",&info[opened])<0)goto out;
+	step="show them";
+	if(read(from[0],&other,sizeof(other))!=sizeof(other)||gui_wm_client_show(path,info[1].id)<0||
+		write(to[1],"s",1)!=1||read(from[0],&other,sizeof(other))!=sizeof(other)||
+		gui_wm_client_show(path,info[0].id)<0)goto out;
+	step="have the first in front";
+	for(unsigned retry=0;;retry++,usleep(20000)){
+		if(gui_window_client_get_info(&client[0],&info[0])<0||gui_window_client_get_info(&client[1],&info[1])<0||
+			write(to[1],"?",1)!=1||read(from[0],&other,sizeof(other))!=sizeof(other))goto out;
+		if(info[0].focused&&!info[0].border_width&&!info[1].border_width&&!other.info.border_width&&
+			info[1].z<other.info.z&&other.info.z<info[0].z)break;
+		if(retry>=250){errno=ETIMEDOUT;goto out;}
+	}
+	(void)scene_focused(&client[0]);
+	(void)scene_focused(&client[1]);
+	puts("splitwin frames: ready");
+	fflush(stdout);
+	step="get their frames";
+	for(unsigned retry=0;quiet<25;retry++,usleep(20000)){
+		if(retry>=1500){errno=ETIMEDOUT;goto out;}
+		for(size_t index=0;index<ARRAY_SIZE(client);index++)
+			if(gui_window_client_get_info(&client[index],&info[index])<0)goto out;
+		if(write(to[1],"?",1)!=1||read(from[0],&other,sizeof(other))!=sizeof(other))goto out;
+		if(!scene_frame(path,&info[0],&frame,&revision))continue;
+		quiet=info[0].border_width&&info[1].border_width&&info[2].border_width&&
+			other.info.border_width&&revision==last?quiet+1U:0;
+		last=revision;
+	}
+	errno=0;
+	taken=scene_focused(&client[0]);
+	step="keep the focus";
+	if(!info[0].focused||taken||scene_focused(&client[1])||other.focused){
+		fprintf(stderr,"splitwin frames: focused %d, given %u times\n",info[0].focused,taken);
+		goto out;
+	}
+	step="keep the order";
+	if(info[1].z>=other.info.z||other.info.z>=info[0].z){
+		fprintf(stderr,"splitwin frames: %d below %d below %d\n",info[1].z,other.info.z,info[0].z);
+		goto out;
+	}
+	step="leave the focus as the hidden one shows";
+	if(gui_window_client_set_visible(&client[2],true,1)<0)goto out;
+	usleep(500000);
+	if(gui_window_client_get_info(&client[0],&info[0])<0||!info[0].focused||
+		scene_focused(&client[0])||scene_focused(&client[2]))goto out;
+	status=0;
+	puts("splitwin frames: the focus and the order stay");
+out:
+	if(status)fprintf(stderr,"splitwin frames: %s failed (%s)\n",step,strerror(errno));
+	while(opened)(void)gui_window_client_close(&client[--opened]);
+	if(to[1]>=0)close(to[1]);
+	if(from[0]>=0)close(from[0]);
+	if(child>0)(void)waitpid(child,NULL,0);
 	return status;
 }
 

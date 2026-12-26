@@ -66,11 +66,13 @@ static void test_selection(void){
 		"Auto honors the output firmware's explicit Tablet form factor");
 	gui_form_factor_policy_init(&policy,GUI_FORM_FACTOR_TABLET);
 	check(policy.touch_first&&policy.landscape&&policy.split&&policy.floating&&
-		!policy.one_handed&&policy.decorations,
-		"Tablet extends touch placement with landscape split and floating");
+		!policy.one_handed&&!policy.decorations,
+		"Tablet extends touch placement with landscape split and floating, unframed");
+	gui_form_factor_policy_init(&policy,GUI_FORM_FACTOR_DESKTOP);
+	check(policy.decorations&&!policy.touch_first,"Desktop frames its windows");
 	gui_form_factor_policy_init(&policy,GUI_FORM_FACTOR_PHONE);
 	check(policy.touch_first&&!policy.landscape&&policy.split&&policy.floating&&
-		policy.one_handed,
+		policy.one_handed&&!policy.decorations,
 		"Phone keeps its portrait and one-handed policy while sharing placement");
 	check(gui_form_factor_select(SHELL_PREFS_MODE_TV,&tablet)==GUI_FORM_FACTOR_TV,
 		"a TV choice overrides panel capabilities");
@@ -214,12 +216,38 @@ static void test_keyboard_dock(void){
 		"window capabilities report the keyboard dock");
 }
 
+static void test_keyboard_and_mouse(void){
+	gui_display_info handset=display(1080,2400,68,151,true,false);
+	gui_display_info tablet=display(2000,1200,214,128,true,false);
+	gui_window_caps caps={.features=WINDOW_FEATURE_KEYBOARD_INPUT};
+	gui_display_info info;
+	tablet.keyboard=true;
+	check(gui_form_factor_select(SHELL_PREFS_MODE_AUTO,&tablet)==
+		GUI_FORM_FACTOR_TABLET,"a keyboard alone leaves a tablet a tablet");
+	tablet.keyboard=false,tablet.pointer=true;
+	check(gui_form_factor_select(SHELL_PREFS_MODE_AUTO,&tablet)==
+		GUI_FORM_FACTOR_TABLET,"a mouse alone leaves a tablet a tablet");
+	tablet.keyboard=handset.keyboard=handset.pointer=true;
+	check(gui_form_factor_select(SHELL_PREFS_MODE_AUTO,&tablet)==
+		GUI_FORM_FACTOR_DESKTOP,"a tablet with a keyboard and a mouse selects Desktop");
+	check(gui_form_factor_select(SHELL_PREFS_MODE_TABLET,&tablet)==
+		GUI_FORM_FACTOR_TABLET,"an explicit Tablet choice survives the keyboard and the mouse");
+	check(gui_form_factor_select(SHELL_PREFS_MODE_AUTO,&handset)==
+		GUI_FORM_FACTOR_PHONE,"a phone with a keyboard and a mouse keeps its own layout");
+	check(gui_form_factor_display_info(&info,&caps)==0&&info.keyboard&&!info.pointer&&
+		!info.keyboard_dock,"window capabilities report the keyboard");
+	caps.features=WINDOW_FEATURE_POINTER_INPUT;
+	check(gui_form_factor_display_info(&info,&caps)==0&&info.pointer&&!info.keyboard,
+		"window capabilities report the mouse");
+}
+
 int main(void){
 	test_fold();
 	test_selection();
 	test_size_classes();
 	test_caps();
 	test_keyboard_dock();
+	test_keyboard_and_mouse();
 	if(failures){
 		printf("form-factor selftest: %u failure(s)\n",failures);
 		return 1;

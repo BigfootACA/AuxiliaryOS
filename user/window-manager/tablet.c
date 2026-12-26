@@ -13,9 +13,18 @@ static wm_frame*wm_tablet_find(wm_state*state,uint32_t client_id){
 	return NULL;
 }
 
-static uint32_t wm_tablet_minimum_width(const wm_frame*frame){
-	uint64_t width=(uint64_t)frame->client_border_width*2U+WM_MIN_CLIENT_WIDTH;
+/* Whether windows fill the screen unframed, unless they are given a side of it or float. */
+static bool wm_tablet_unframed(const wm_state*state){
+	return state->mobile_layout&&state->tablet_layout;
+}
+
+static uint32_t wm_tablet_bordered_width(uint32_t border_width){
+	uint64_t width=(uint64_t)border_width*2U+WM_MIN_CLIENT_WIDTH;
 	return width>UINT32_MAX?UINT32_MAX:(uint32_t)width;
+}
+
+static uint32_t wm_tablet_minimum_width(const wm_frame*frame){
+	return wm_tablet_bordered_width(frame->client_border_width);
 }
 
 static int wm_tablet_rect_geometry(
@@ -47,9 +56,36 @@ static int wm_tablet_split_workspace(wm_state*state,gui_rect*rect){
 	return 0;
 }
 
+/* Where the two sides go for clients with these borders. */
+static int wm_tablet_split_panes(
+	wm_state*state,uint32_t ratio,uint32_t left_border,uint32_t right_border,
+	gui_tablet_split_layout*layout
+){
+	gui_rect workspace,panes[2];
+	uint32_t title=WM_TITLEBAR_CLIENT_OFFSET;
+	uint32_t left_width=wm_tablet_bordered_width(left_border);
+	uint32_t right_width=wm_tablet_bordered_width(right_border);
+	if(wm_tablet_split_workspace(state,&workspace)<0)return -1;
+	if(!wm_fold_tabletop_active(state)||!state->tablet_layout)
+		return gui_tablet_split_layout_make(
+			&workspace,WM_TABLET_SPLIT_DIVIDER,ratio,left_width,right_width,layout
+		);
+	if(!gui_tabletop_regions(&workspace,state->output_height,state->hinge_gap,panes)||
+		(uint64_t)panes[0].height<WM_MIN_CLIENT_HEIGHT+(uint64_t)left_border*2U||
+		(uint64_t)panes[1].height<title+WM_MIN_CLIENT_HEIGHT+(uint64_t)right_border*2U||
+		workspace.width<left_width||workspace.width<right_width){
+		errno=ENOSPC;
+		return -1;
+	}
+	layout->left=panes[0];
+	layout->right=panes[1];
+	layout->right.y+=(int32_t)title;
+	layout->right.height-=title;
+	return 0;
+}
+
 int wm_tablet_split_apply(wm_state*state){
 	wm_frame*left,*right;
-	gui_rect workspace;
 	gui_tablet_split_layout layout;
 	wm_frame_geometry left_geometry,right_geometry,left_origin;
 	if(!state||!state->tablet_split.active){errno=EINVAL;return -1;}
@@ -60,26 +96,10 @@ int wm_tablet_split_apply(wm_state*state){
 		errno=EBUSY;
 		return -1;
 	}
-	if(wm_tablet_split_workspace(state,&workspace)<0)return -1;
 	state->tablet_split.tabletop=wm_fold_tabletop_active(state)&&state->tablet_layout;
-	if(state->tablet_split.tabletop){
-		gui_rect panes[2];
-		uint32_t title=WM_TITLEBAR_CLIENT_OFFSET;
-		if(!gui_tabletop_regions(&workspace,state->output_height,state->hinge_gap,panes)||
-			(uint64_t)panes[0].height<WM_MIN_CLIENT_HEIGHT+(uint64_t)left->client_border_width*2U||
-			(uint64_t)panes[1].height<title+WM_MIN_CLIENT_HEIGHT+(uint64_t)right->client_border_width*2U||
-			workspace.width<wm_tablet_minimum_width(left)||workspace.width<wm_tablet_minimum_width(right)){
-			errno=ENOSPC;
-			return -1;
-		}
-		layout.left=panes[0];
-		layout.right=panes[1];
-		layout.right.y+=(int32_t)title;
-		layout.right.height-=title;
-	}else if(gui_tablet_split_layout_make(
-		&workspace,WM_TABLET_SPLIT_DIVIDER,state->tablet_split.ratio,
-		wm_tablet_minimum_width(left),wm_tablet_minimum_width(right),
-		&layout
+	if(wm_tablet_split_panes(
+		state,state->tablet_split.ratio,
+		left->client_border_width,right->client_border_width,&layout
 	)<0)return -1;
 	if(wm_tablet_rect_geometry(
 		&layout.left,left->client_border_width,&left_geometry
@@ -100,9 +120,36 @@ int wm_tablet_split_apply(wm_state*state){
 	return 0;
 }
 
+void wm_tablet_split_raise(wm_state*state,uint32_t client_id){
+	wm_frame*other;
+	if(!wm_tablet_unframed(state)||!wm_tablet_split_contains(state,client_id))return;
+	other=wm_tablet_find(state,state->tablet_split.left_id==client_id?
+		state->tablet_split.right_id:state->tablet_split.left_id);
+	if(other&&other->visible)(void)wm_restack_frame(state,other);
+}
+
+bool wm_tablet_window_framed(const wm_state*state,uint32_t client_id){
+	if(!state->tablet_layout)return false;
+	if(wm_tablet_split_contains(state,client_id))return true;
+	for(size_t index=0;index<state->frame_count;index++){
+		const wm_frame*frame=state->frames[index];
+		if(frame&&frame->alive&&frame->client_id==client_id)return frame->floating;
+	}
+	return false;
+}
+
+/* Undoes what was tried for a window that ends up neither beside another nor floating. */
+static void wm_tablet_frame_undo(wm_state*state,uint32_t client_id){
+	int saved=errno;
+	if(wm_tablet_unframed(state)&&!wm_tablet_window_framed(state,client_id))
+		wm_frame_release(state,client_id);
+	errno=saved;
+}
+
 int wm_tablet_split_begin(
 	wm_state*state,uint32_t left_id,uint32_t right_id,uint32_t ratio
 ){
+	gui_tablet_split_layout layout;
 	wm_frame*left,*right;
 	wm_frame_geometry left_origin,right_origin,left_normal,right_normal;
 	bool left_normal_valid,right_normal_valid;
@@ -119,6 +166,16 @@ int wm_tablet_split_begin(
 			return wm_tablet_split_set_ratio(state,ratio);
 		errno=EBUSY;
 		return -1;
+	}
+	if(wm_tablet_unframed(state)){
+		/* No frame is made for a pair that has no room. */
+		if(wm_tablet_split_panes(state,ratio,WM_BORDER_WIDTH,WM_BORDER_WIDTH,&layout)<0||
+			wm_gesture_clear_layout(state)<0)return -1;
+		if(!wm_frame_obtain(state,left_id)||!wm_frame_obtain(state,right_id)){
+			wm_tablet_frame_undo(state,left_id);
+			wm_tablet_frame_undo(state,right_id);
+			return -1;
+		}
 	}
 	left=wm_tablet_find(state,left_id);
 	right=wm_tablet_find(state,right_id);
@@ -153,7 +210,16 @@ int wm_tablet_split_begin(
 		(void)wm_frame_apply_geometry(state,left,&left_origin);
 		(void)wm_frame_apply_geometry(state,right,&right_origin);
 		errno=saved;
+		wm_tablet_frame_undo(state,left_id);
+		wm_tablet_frame_undo(state,right_id);
 		return -1;
+	}
+	if(right->focused){
+		wm_tablet_split_raise(state,right_id);
+		if(wm_tablet_unframed(state))(void)wm_restack_frame(state,right);
+	}else{
+		wm_tablet_split_raise(state,left_id);
+		if(wm_tablet_unframed(state))(void)wm_restack_frame(state,left);
 	}
 	left->maximized=false;
 	left->snap=WM_FRAME_SNAP_LEFT;
@@ -189,6 +255,7 @@ static void wm_tablet_split_teardown(wm_state*state){
 	left=wm_tablet_find(state,state->tablet_split.left_id);
 	right=wm_tablet_find(state,state->tablet_split.right_id);
 	state->tablet_split=(wm_tablet_split){0};
+	state->frames_stale=wm_tablet_unframed(state);
 	state->changes|=WM_CHANGE_WINDOWS;
 	wm_tablet_split_restore(state,left);
 	wm_tablet_split_restore(state,right);
@@ -236,7 +303,10 @@ static bool wm_tablet_window_visible(
 		!(window->capabilities&WINDOW_WINDOW_CAPABILITY_SPLIT)||
 		!window->application[0])return false;
 	frame=wm_tablet_find(state,window->id);
-	return frame&&frame->visible&&!frame->minimized&&
+	/* It gets its frame with its side of the split. */
+	if(!frame)return wm_tablet_unframed(state)&&!wm_is_shell_chrome(window)&&
+		!wm_window_is_fullscreen(state,window->id,window->birth);
+	return frame->visible&&!frame->minimized&&
 		!frame->maximized&&frame->snap==WM_FRAME_SNAP_NONE;
 }
 
@@ -303,6 +373,7 @@ void wm_tablet_split_forget(wm_state*state,uint32_t client_id){
 	other_id=state->tablet_split.left_id==client_id?
 		state->tablet_split.right_id:state->tablet_split.left_id;
 	state->tablet_split=(wm_tablet_split){0};
+	state->frames_stale=wm_tablet_unframed(state);
 	state->changes|=WM_CHANGE_WINDOWS;
 	state->arrange_fold=wm_fold_tabletop_active(state);
 	other=wm_tablet_find(state,other_id);
@@ -315,17 +386,18 @@ static uint32_t wm_tablet_frame_index(const wm_state*state,const wm_frame*frame)
 	return 0;
 }
 
-int wm_tablet_float_begin(wm_state*state,uint32_t client_id){
+static int wm_tablet_float_place(wm_state*state,uint32_t client_id){
 	wm_frame*frame;
 	gui_rect workspace;
 	gui_tablet_float_layout layout;
 	wm_frame_geometry target;
 	uint64_t border;
-	if(!state||!client_id||!state->form_policy.floating){errno=EINVAL;return -1;}
+	if(wm_tablet_split_workspace(state,&workspace)<0)return -1;
+	if(wm_tablet_unframed(state)&&(wm_gesture_clear_layout(state)<0||
+		!wm_frame_obtain(state,client_id)))return -1;
 	frame=wm_tablet_find(state,client_id);
 	if(!frame){errno=ENOENT;return -1;}
 	if(!frame->visible||frame->minimized){errno=EBUSY;return -1;}
-	if(wm_tablet_split_workspace(state,&workspace)<0)return -1;
 	border=(uint64_t)frame->client_border_width*2U;
 	if(gui_tablet_float_layout_make(
 		&workspace,wm_tablet_frame_index(state,frame),
@@ -365,10 +437,18 @@ int wm_tablet_float_begin(wm_state*state,uint32_t client_id){
 	wm_tablet_split_forget(state,client_id);
 	frame->maximized=false;
 	frame->snap=WM_FRAME_SNAP_NONE;
+	frame->floating=true;
 	wm_frame_capture_normal(frame);
 	frame->chrome_pending=true;
 	state->changes|=WM_CHANGE_WINDOWS;
 	return 0;
+}
+
+int wm_tablet_float_begin(wm_state*state,uint32_t client_id){
+	if(!state||!client_id||!state->form_policy.floating){errno=EINVAL;return -1;}
+	if(wm_tablet_float_place(state,client_id)==0)return 0;
+	wm_tablet_frame_undo(state,client_id);
+	return -1;
 }
 
 static bool wm_tablet_split_divider_hit(

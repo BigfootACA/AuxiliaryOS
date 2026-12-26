@@ -138,7 +138,7 @@ query ipcbus rather than `/proc`, `/sys` or device compatibility views.
 | --- | --- | --- |
 | Watch | tiny square/round launcher, one visible app, short task stack, glanceable notifications | touch or buttons alone; next/previous/activate/back on all widgets; rotary/bezel steps; circular clipping and inscribed safe region; ambient scene with bounded low-rate updates and burn-in movement |
 | Phone | portrait preference, gesture navigation, split and floating windows when minimum sizes fit | one-handed scene transform, cutout/gesture insets, orientation lock; transforms also apply to input and accessibility |
-| Tablet | Phone policy extended with landscape preference, larger split arrangements and floating windows | stylus, palm rejection and handwriting capability; recognized keyboard dock can change this display to Desktop |
+| Tablet | Phone policy (unframed fullscreen windows, the same open/close/switch transitions) extended with landscape preference, larger split arrangements and floating windows, which alone have frames | stylus, palm rejection and handwriting capability; a recognized keyboard dock, or an attached keyboard and mouse, changes this display to Desktop until it is removed |
 | Desktop | free placement, decorations, taskbar, snapping, workspaces and multiple monitors | keyboard/mouse shortcuts, per-seat focus, independent output density; paired phone surface can act as a touchpad for the external display |
 | TV | Tablet placement base with one fullscreen task and remote-oriented launcher | 10-foot scale, D-pad focus, remote IME, HDMI-CEC key normalization, user-calibrated overscan insets; no assumption of touch |
 | Handheld | landscape fullscreen on the device's own display; normal-priority launcher, game/library, overlay and task UI | physical sticks, D-pad, face/shoulder buttons and triggers primary, touch secondary; controller keyboard, pause/suspend/resume and observable performance/battery profiles; docked output independently TV or Desktop |
@@ -171,7 +171,7 @@ Physical-device mappings are maintained only in the local round record.
 
 | Topology | Initial shell policy | Change and acceptance target |
 | --- | --- | --- |
-| tablet with keyboard dock | internal Tablet | recognized dock: Tablet to Desktop and back, preserving editor state; Type-C DP is a separate Desktop |
+| tablet with keyboard dock | internal Tablet | recognized dock, or keyboard and mouse: Tablet to Desktop and back, reframing open windows and preserving editor state; Type-C DP is a separate Desktop |
 | single-panel phone | internal Phone | independent external Desktop when supported; portrait/rotation/cutout and low-memory cases per actual capabilities |
 | touch/stylus tablet | internal Tablet | split/floating windows, stylus only if exposed, optional external Desktop |
 | external-monitor system | connected monitor Desktop | configured TV for remote use or locked Kiosk; selection is validated deployment policy |
