@@ -1379,6 +1379,56 @@ static __attribute__((noinline)) void test_long_press_and_repress(
 		"a fresh press works after a cancelled press");
 }
 
+/* A finger that keeps still sends nothing, and one that only takes its time still clicks. */
+static __attribute__((noinline)) void test_still_press(
+	aux_lv_window*window,lv_obj_t*screen
+){
+	struct window_event press={
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_POINTER_BUTTON,
+		.input={.local_x=170,.local_y=190,.input_code=BTN_LEFT,.input_value=1},
+	};
+	struct window_event release=press;
+	lv_obj_t*button=lv_button_create(screen);
+	unsigned before=button_clicks;
+	release.input.input_value=0;
+	lv_obj_set_pos(button,150,170);
+	lv_obj_set_size(button,100,40);
+	lv_obj_add_event_cb(button,button_clicked,LV_EVENT_CLICKED,NULL);
+	lv_obj_update_layout(screen);
+	mock_input_event(&press);
+	(void)aux_lv_window_dispatch_input(window);
+	aux_lv_tick(500);
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_POINTER_MOTION,
+		.input={.local_x=171,.local_y=191},
+	});
+	(void)aux_lv_window_dispatch_input(window);
+	mock_input_event(&release);
+	(void)aux_lv_window_dispatch_input(window);
+	check(button_clicks==before+1,"a slow click counts where nothing takes a long press");
+	before=button_clicks;
+	lv_obj_add_event_cb(button,long_pressed,LV_EVENT_LONG_PRESSED,NULL);
+	lv_obj_add_event_cb(button,long_pressed,LV_EVENT_LONG_PRESSED_REPEAT,NULL);
+	long_press_events=0;
+	mock_input_event(&press);
+	(void)aux_lv_window_dispatch_input(window);
+	aux_lv_tick(390);
+	(void)aux_lv_timer_handler();
+	check(!long_press_events,"a press is not long before its time");
+	aux_lv_tick(20);
+	(void)aux_lv_timer_handler();
+	check(long_press_events==1,"a long press needs no event but the press");
+	aux_lv_tick(110);
+	(void)aux_lv_timer_handler();
+	check(long_press_events==2,"and repeats as long as it is held");
+	mock_input_event(&release);
+	(void)aux_lv_window_dispatch_input(window);
+	aux_lv_tick(500);
+	(void)aux_lv_timer_handler();
+	check(long_press_events==2&&button_clicks==before,"it ends with the release, and does not click");
+	lv_obj_delete(button);
+}
+
 static __attribute__((noinline)) void test_click_slop(aux_lv_window*window){
 	unsigned before=button_clicks;
 	mock_input_event(&(struct window_event){
@@ -4483,6 +4533,7 @@ int main(int argc,char**argv){
 	test_nested_press_target_cancel(window,screen);
 	test_screen_scroll_drag(window,screen);
 	test_long_press_and_repress(window,screen);
+	test_still_press(window,screen);
 	test_horizontal_scroll_axis(window,screen);
 	test_deleted_press_watch(window,screen);
 	dispatch_window_key(window,KEY_LEFTSHIFT,1);

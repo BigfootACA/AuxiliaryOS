@@ -43,6 +43,9 @@
  * client, so a click has to stay inside this slop to survive.
  */
 #define AUX_LV_CLICK_SLOP_DP 12U
+#define AUX_LV_LONG_PRESS_MS 400U
+/* LVGL's own, which it has no call to set. */
+#define AUX_LV_LONG_PRESS_REPEAT_MS 100U
 
 typedef enum aux_lv_press_kind{
 	AUX_LV_PRESS_NONE,
@@ -100,6 +103,7 @@ struct aux_lv_window{
 	int32_t click_y;
 	int32_t press_x;
 	int32_t press_y;
+	uint32_t press_tick;
 	lv_obj_t*press_object;
 	lv_event_dsc_t*press_long_dsc;
 	lv_event_dsc_t*press_long_repeat_dsc;
@@ -269,6 +273,7 @@ static int aux_lv_dispatch_input_event(
 static int aux_lv_dispatch_queued(aux_lv_window*window,bool skip_frames);
 static int aux_lv_dispatch_transient_events(aux_lv_window*parent);
 static void aux_lv_sync_pointer(aux_lv_window*window,bool pressed);
+static void aux_lv_pointer_held(lv_timer_t*timer);
 static void aux_lv_sync_keypad(aux_lv_window*window);
 static lv_obj_t*aux_lv_window_pointer_object(aux_lv_window*window);
 static bool aux_lv_press_should_cancel(aux_lv_window*window,bool release);
@@ -627,24 +632,27 @@ static void aux_lv_pointer_park(aux_lv_window*window){
 	window->pointer_active=false;
 }
 
+static bool aux_lv_press_takes_long(const lv_obj_t*object);
+
 static void aux_lv_press_begin(aux_lv_window*window){
 	aux_lv_press_watch_clear(window);
 	window->press_x=window->pointer_x;
 	window->press_y=window->pointer_y;
+	window->press_tick=lv_tick_get();
 	window->pointer_injected_cancelled=false;
 	window->press_long=false;
 	window->press_dragged=false;
 	window->press_object=aux_lv_window_pointer_object(window);
-	if(window->press_object)
-		window->press_long_dsc=lv_obj_add_event_cb(
-			window->press_object,aux_lv_press_long_pressed,
-			LV_EVENT_LONG_PRESSED,window
-		);
-	if(window->press_object)
-		window->press_long_repeat_dsc=lv_obj_add_event_cb(
-			window->press_object,aux_lv_press_long_pressed,
-			LV_EVENT_LONG_PRESSED_REPEAT,window
-		);
+	/* Only where a long press does something is it no click, however late the finger lifts. */
+	if(!aux_lv_press_takes_long(window->press_object))return;
+	window->press_long_dsc=lv_obj_add_event_cb(
+		window->press_object,aux_lv_press_long_pressed,
+		LV_EVENT_LONG_PRESSED,window
+	);
+	window->press_long_repeat_dsc=lv_obj_add_event_cb(
+		window->press_object,aux_lv_press_long_pressed,
+		LV_EVENT_LONG_PRESSED_REPEAT,window
+	);
 }
 
 static bool aux_lv_press_has_event(
@@ -660,6 +668,23 @@ static bool aux_lv_press_has_event(
 		filter=dsc->filter&~LV_EVENT_PREPROCESS;
 		if(filter==LV_EVENT_ALL||filter==code)return true;
 	}
+	return false;
+}
+
+/*
+ * Whether a long press on object has a taker: itself, or what its events
+ * bubble to. There a callback for every event, as for gestures, is none.
+ */
+static bool aux_lv_press_takes_long(const lv_obj_t*object){
+	if(aux_lv_press_has_event(object,LV_EVENT_LONG_PRESSED)||
+		aux_lv_press_has_event(object,LV_EVENT_LONG_PRESSED_REPEAT))return true;
+	while(object&&lv_obj_is_valid(object)&&lv_obj_has_flag(object,LV_OBJ_FLAG_EVENT_BUBBLE)&&
+		(object=lv_obj_get_parent(object)))
+		for(uint32_t index=0;index<lv_obj_get_event_count((lv_obj_t*)object);index++){
+			lv_event_dsc_t*dsc=lv_obj_get_event_dsc((lv_obj_t*)object,index);
+			uint32_t filter=dsc?dsc->filter&~LV_EVENT_PREPROCESS:LV_EVENT_ALL;
+			if(filter==LV_EVENT_LONG_PRESSED||filter==LV_EVENT_LONG_PRESSED_REPEAT)return true;
+		}
 	return false;
 }
 
@@ -1324,8 +1349,12 @@ aux_lv_window*aux_lv_window_create(const struct aux_lv_window_create*options){
 		lv_indev_set_scroll_limit(window->pointer, (uint8_t)slop);
 		{
 			lv_timer_t*timer=lv_indev_get_read_timer(window->pointer);
-			if(timer)lv_timer_pause(timer);
+			if(timer){
+				lv_timer_set_cb(timer,aux_lv_pointer_held);
+				lv_timer_pause(timer);
+			}
 		}
+		lv_indev_set_long_press_time(window->pointer,AUX_LV_LONG_PRESS_MS);
 		if(!options->own_accessibility&&
 			!(window->accessibility=aux_lv_accessibility_create(options->title)))goto fail;
 	}
@@ -2556,9 +2585,40 @@ static void aux_lv_read_pointer(aux_lv_window*window){
 	if(previous&&previous!=window->display)lv_display_set_default(previous);
 }
 
+/*
+ * LVGL notices a long press in a read, and a finger that keeps still sends
+ * nothing to read. The timer reads once the press is long enough, and not
+ * among the events of a moving finger: that would count as standing still.
+ */
+static void aux_lv_pointer_held(lv_timer_t*timer){
+	aux_lv_window*window=lv_indev_get_user_data(lv_timer_get_user_data(timer));
+	if(!window||!window->alive||!window->pointer_pressed){
+		lv_timer_pause(timer);
+		return;
+	}
+	lv_timer_set_period(timer,AUX_LV_LONG_PRESS_REPEAT_MS+1U);
+	if(!lv_indev_get_scroll_obj(window->pointer))aux_lv_read_pointer(window);
+}
+
+static void aux_lv_watch_hold(aux_lv_window*window){
+	lv_timer_t*timer=lv_indev_get_read_timer(window->pointer);
+	uint32_t held;
+	if(!timer)return;
+	if(!window->pointer_pressed){
+		lv_timer_pause(timer);
+		return;
+	}
+	held=lv_tick_elaps(window->press_tick);
+	lv_timer_set_period(timer,held<=AUX_LV_LONG_PRESS_MS?
+		AUX_LV_LONG_PRESS_MS+1U-held:AUX_LV_LONG_PRESS_REPEAT_MS+1U);
+	lv_timer_reset(timer);
+	lv_timer_resume(timer);
+}
+
 static void aux_lv_sync_pointer(aux_lv_window*window,bool pressed){
 	if(!window||!window->pointer)return;
 	window->pointer_pressed=pressed;
+	aux_lv_watch_hold(window);
 	aux_lv_read_pointer(window);
 }
 
