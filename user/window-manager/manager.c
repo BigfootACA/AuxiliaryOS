@@ -1189,6 +1189,12 @@ int wm_handle_global_key(wm_state*state,const struct window_event*event){
 		wm_close_application(state,event->window_id);
 		return 0;
 	}
+	if(wm_tablet_unframed(state)&&state->meta_pressed&&
+		(code==KEY_LEFT||code==KEY_RIGHT||code==KEY_UP||code==KEY_DOWN)){
+		if(event->window_id!=state->shell_window_id&&wm_tablet_key(state,event->window_id,code)<0)
+			aux_log(AUX_LOG_WARN,"window-manager","place window %u by key: %s",event->window_id,strerror(errno));
+		return 0;
+	}
 	if(!frame)return 0;
 	if(code==KEY_TAB&&state->alt_pressed)return wm_cycle_frame(state,frame);
 	if(!state->meta_pressed)return 0;

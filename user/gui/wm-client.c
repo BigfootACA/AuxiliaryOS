@@ -793,7 +793,7 @@ int gui_wm_client_choose_layout(
 ){
 	ipcbus_writer writer;
 	if((mode!=WM_LAYOUT_MODE_SPLIT&&mode!=WM_LAYOUT_MODE_FLOAT&&
-		mode!=WM_LAYOUT_MODE_QUICK)||!source_id||!target_id){
+		mode!=WM_LAYOUT_MODE_QUICK)||!source_id){
 		errno=EINVAL;return -1;
 	}
 	ipcbus_writer_init(&writer,NULL,0);

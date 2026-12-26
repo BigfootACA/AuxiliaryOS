@@ -34,12 +34,13 @@ static void wm_gesture_clear_chooser(wm_gesture_extra*extra){
 	extra->layout_pending_ids[0]=extra->layout_pending_ids[1]=0;
 	extra->layout_source_id=0;
 	extra->layout_selected_id=0;
+	extra->layout_edge=0;
 	extra->layout_target_count=0;
 	memzero(extra->layout_targets,sizeof(extra->layout_targets));
 }
 
 static int wm_gesture_open_chooser(
-	wm_state*state,uint32_t mode,uint32_t source,
+	wm_state*state,uint32_t mode,uint32_t source,uint32_t edge,
 	const uint32_t*targets,size_t count
 ){
 	wm_gesture_extra*extra=wm_gesture_extra_get(state,true);
@@ -47,12 +48,13 @@ static int wm_gesture_open_chooser(
 	extra->layout_pending=mode;
 	extra->layout_source_id=source;
 	extra->layout_selected_id=0;
+	extra->layout_edge=edge;
 	extra->layout_target_count=count;
 	memcpy(extra->layout_targets,targets,count*sizeof(targets[0]));
-	wm_navigation_publish(state,
+	wm_navigation_publish_edge(state,
 		mode==WM_LAYOUT_MODE_SPLIT?WM_NAV_ACTION_LAYOUT_SPLIT:
 		mode==WM_LAYOUT_MODE_FLOAT?WM_NAV_ACTION_LAYOUT_FLOAT:WM_NAV_ACTION_LAYOUT_QUICK,
-		source);
+		source,edge);
 	state->changes|=WM_CHANGE_LAUNCHER;
 	return 0;
 }
@@ -105,8 +107,14 @@ int wm_gesture_choose_layout(
 	wm_state*state,uint32_t mode,uint32_t source_id,uint32_t target_id
 ){
 	wm_gesture_extra*extra;
-	if(!state||!source_id||!target_id){errno=EINVAL;return -1;}
+	if(!state||!source_id){errno=EINVAL;return -1;}
 	extra=wm_gesture_extra_get(state,false);
+	/* The shell puts the choice away, or offers it by itself. */
+	if(!target_id&&extra&&extra->layout_pending==mode&&extra->layout_source_id==source_id){
+		wm_gesture_clear_chooser(extra);
+		state->changes|=WM_CHANGE_LAUNCHER;
+		return 0;
+	}
 	if(!extra||extra->layout_pending!=mode||
 		!wm_gesture_chooser_target(extra,source_id,target_id)){
 		errno=ESTALE;return -1;
@@ -118,7 +126,10 @@ int wm_gesture_choose_layout(
 	}
 	/* A tablet has a split of its own, with frames and a divider. */
 	if(mode==WM_LAYOUT_MODE_SPLIT&&wm_tablet_unframed(state)){
-		if(wm_tablet_split_open(state,source_id,target_id,source_id,0)<0)return -1;
+		bool right=extra->layout_edge==WINDOW_GESTURE_EDGE_RIGHT;
+		if(wm_tablet_split_open(
+			state,right?target_id:source_id,right?source_id:target_id,source_id,0
+		)<0)return -1;
 		wm_gesture_clear_chooser(extra);
 		wm_navigation_publish(state,WM_NAV_ACTION_LAYOUT,source_id);
 		return 1;
@@ -649,7 +660,8 @@ static bool wm_gesture_split_target(
 		(window->capabilities&WINDOW_WINDOW_CAPABILITY_SPLIT);
 }
 
-int wm_gesture_split_windows(wm_state*state){
+/* With framed, a floating window can be split too, and another window that floats can be chosen. */
+static int wm_gesture_split(wm_state*state,uint32_t edge,bool framed){
 	wm_gesture_extra*extra;
 	gui_window_manager_status status;
 	gui_window_manager_window focused,candidate={0};
@@ -668,7 +680,9 @@ int wm_gesture_split_windows(wm_state*state){
 	if(gui_window_client_manager_status(&state->manager,&status)<0)return -1;
 	if(!status.focused_id||status.focused_id==WINDOW_UAPI_ID_AUTO)return 0;
 	/* A tablet's split has its own frames and divider. */
-	if(state->tablet_split.active||wm_tablet_window_framed(state,status.focused_id))return 0;
+	if(!framed&&(state->tablet_split.active||wm_tablet_window_framed(state,status.focused_id)))return 0;
+	/* There each request asks anew: the shell chooses, and may never have answered the last one. */
+	if(wm_tablet_unframed(state))wm_gesture_clear_chooser(extra);
 	if(gui_window_client_manager_window(&state->manager,WINDOW_QUERY_BY_ID,0,
 		status.focused_id,status.generation,&focused)<0)return errno==ENOENT?0:-1;
 	if(!wm_gesture_window_eligible(state,&focused,focused.desktop_id)||
@@ -693,13 +707,13 @@ int wm_gesture_split_windows(wm_state*state){
 			continue;
 		}
 		if(candidate.id==focused.id)continue;
-		if(wm_tablet_window_framed(state,candidate.id))continue;
+		if(!framed&&wm_tablet_window_framed(state,candidate.id))continue;
 		if(wm_gesture_split_target(state,&candidate,focused.desktop_id)&&
 			target_count<WM_LAYOUT_TARGET_MAX)targets[target_count++]=candidate.id;
 	}
 	if(extra->layout_pending!=WM_LAYOUT_MODE_SPLIT){
 		if(!target_count)return 0;
-		return wm_gesture_open_chooser(state,WM_LAYOUT_MODE_SPLIT,focused.id,targets,target_count);
+		return wm_gesture_open_chooser(state,WM_LAYOUT_MODE_SPLIT,focused.id,edge,targets,target_count);
 	}
 	if(!candidate.id)return 0;
 	bottom=state->nav_h+state->ime_h;
@@ -728,6 +742,14 @@ int wm_gesture_split_windows(wm_state*state){
 	}
 	state->changes|=WM_CHANGE_WINDOWS;
 	return 1;
+}
+
+int wm_gesture_split_windows(wm_state*state){
+	return wm_gesture_split(state,0,false);
+}
+
+int wm_gesture_split_beside(wm_state*state,bool right){
+	return wm_gesture_split(state,right?WINDOW_GESTURE_EDGE_RIGHT:WINDOW_GESTURE_EDGE_LEFT,true);
 }
 
 int wm_gesture_float_window(wm_state*state){
@@ -772,7 +794,7 @@ int wm_gesture_float_window(wm_state*state){
 			if(target_count<WM_LAYOUT_TARGET_MAX)targets[target_count++]=target_window.id;
 		}
 		if(!target_count)return 0;
-		return wm_gesture_open_chooser(state,WM_LAYOUT_MODE_FLOAT,focused.id,targets,target_count);
+		return wm_gesture_open_chooser(state,WM_LAYOUT_MODE_FLOAT,focused.id,0,targets,target_count);
 	}
 	if(extra->layout_source_id!=focused.id){
 		errno=ESTALE;return -1;

@@ -115,6 +115,7 @@
 #define WM_LAYOUT_MODE_FLOAT 2U
 #define WM_LAYOUT_MODE_QUICK 3U
 
+/* On a tablet, the edge WINDOW_GESTURE_EDGE_RIGHT keeps the right side for the window, not the left. */
 #define WM_NAV_ACTION_LAYOUT_SPLIT 4U
 #define WM_NAV_ACTION_LAYOUT_FLOAT 5U
 #define WM_NAV_ACTION_LAYOUT_QUICK 6U

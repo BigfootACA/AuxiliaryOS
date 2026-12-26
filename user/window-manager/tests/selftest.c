@@ -5931,6 +5931,44 @@ static void test_tablet_open_hidden(void){
 	wm_test_windows[1].flags=0;
 	check(wm_tablet_float_open(&state,12)==0&&frames[1]->floating&&!frames[1]->minimized&&
 		wm_test_windows[1].flags&&wm_test_focused_id==12,"so does one that is put away");
+	/* The same by key, for 11 with 12 floating beside it. */
+	wm_gesture_extra*extra=state.gesture_extra;
+	uint64_t revision=state.navigation_revision;
+	wm_test_key(&state,13,KEY_LEFTMETA,1);
+	wm_test_key(&state,13,KEY_LEFT,1);
+	check(state.navigation_revision==revision,"the shell has no place by key");
+	wm_test_key(&state,12,KEY_RIGHT,1);
+	check(extra->layout_pending==WM_LAYOUT_MODE_SPLIT&&extra->layout_source_id==12&&
+		extra->layout_target_count==1&&extra->layout_targets[0]==11&&
+		state.navigation_action==WM_NAV_ACTION_LAYOUT_SPLIT&&state.navigation_window==12&&
+		state.navigation_edge==WINDOW_GESTURE_EDGE_RIGHT,
+		"Meta+Right asks what goes beside a floating window, which gets the right side");
+	check(wm_gesture_choose_layout(&state,WM_LAYOUT_MODE_SPLIT,11,0)<0&&errno==ESTALE&&
+		wm_gesture_choose_layout(&state,WM_LAYOUT_MODE_SPLIT,12,0)==0&&!extra->layout_pending&&
+		frames[1]->floating&&!state.tablet_split.active,"choosing none leaves it as it was");
+	wm_test_key(&state,12,KEY_RIGHT,1);
+	check(wm_gesture_choose_layout(&state,WM_LAYOUT_MODE_SPLIT,12,11)==1&&state.tablet_split.active&&
+		state.tablet_split.left_id==11&&state.tablet_split.right_id==12&&wm_test_focused_id==12,
+		"and choosing one puts it on the left");
+	uint32_t left=frames[0]->client_width,right=frames[1]->client_width;
+	wm_test_key(&state,12,KEY_RIGHT,1);
+	check(state.tablet_split.right_id==12,"a side stays where it is");
+	wm_test_key(&state,12,KEY_LEFT,1);
+	check(state.tablet_split.active&&state.tablet_split.left_id==12&&state.tablet_split.right_id==11&&
+		frames[1]->client_x<frames[0]->client_x&&frames[1]->client_width==left&&
+		frames[0]->client_width==right&&frames[1]->snap==WM_FRAME_SNAP_LEFT&&
+		frames[0]->snap==WM_FRAME_SNAP_RIGHT,"or trades places with the other");
+	wm_test_key(&state,12,KEY_UP,1);
+	check(!state.tablet_split.active&&!wm_tablet_window_framed(&state,11)&&
+		!wm_tablet_window_framed(&state,12),"Meta+Up ends the split, also for one that floated before");
+	wm_test_key(&state,12,KEY_DOWN,1);
+	check(frames[1]->floating&&!frames[1]->minimized,"Meta+Down floats what fills the screen");
+	wm_test_key(&state,12,KEY_DOWN,1);
+	check(frames[1]->minimized&&!frames[1]->visible,"and puts away what floats");
+	wm_test_key(&state,12,KEY_LEFTMETA,0);
+	revision=state.navigation_revision;
+	wm_test_key(&state,11,KEY_RIGHT,1);
+	check(state.navigation_revision==revision&&!extra->layout_pending,"an arrow alone does nothing");
 	wm_test_window_fixture=false;
 	wm_test_window_count=0;
 	free(state.gesture_extra);

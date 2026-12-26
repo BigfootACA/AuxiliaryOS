@@ -233,6 +233,8 @@ int wm_tablet_split_begin(
 		wm_tablet_split_raise(state,left_id);
 		if(wm_tablet_unframed(state))(void)wm_restack_frame(state,left);
 	}
+	/* One that floated has a side now, and fills the screen when that ends. */
+	left->floating=right->floating=false;
 	left->maximized=false;
 	left->snap=WM_FRAME_SNAP_LEFT;
 	left->chrome_pending=true;
@@ -526,6 +528,47 @@ int wm_tablet_float_open(wm_state*state,uint32_t client_id){
 	wm_reveal_undo(state,&before);
 	wm_tablet_refocus(state,status.focused_id);
 	return -1;
+}
+
+/* The sides trade places, and the divider stays where it is. */
+static int wm_tablet_split_swap(wm_state*state){
+	wm_tablet_split before=state->tablet_split;
+	wm_frame*left=wm_tablet_find(state,before.right_id),*right=wm_tablet_find(state,before.left_id);
+	if(!left||!right){errno=ENOENT;return -1;}
+	state->tablet_split.left_id=before.right_id;
+	state->tablet_split.right_id=before.left_id;
+	state->tablet_split.dragging=false;
+	if(wm_tablet_split_apply(state)<0){
+		int saved=errno;
+		state->tablet_split=before;
+		(void)wm_tablet_split_apply(state);
+		errno=saved;
+		return -1;
+	}
+	left->snap=WM_FRAME_SNAP_LEFT;
+	right->snap=WM_FRAME_SNAP_RIGHT;
+	left->chrome_pending=right->chrome_pending=true;
+	state->changes|=WM_CHANGE_WINDOWS;
+	return 0;
+}
+
+int wm_tablet_key(wm_state*state,uint32_t client_id,uint16_t code){
+	wm_frame*frame=wm_tablet_window_framed(state,client_id)?wm_tablet_find(state,client_id):NULL;
+	bool split=wm_tablet_split_contains(state,client_id);
+	switch(code){
+	case KEY_LEFT:
+	case KEY_RIGHT:
+		if(!split)return wm_gesture_split_beside(state,code==KEY_RIGHT);
+		if((code==KEY_LEFT?state->tablet_split.left_id:state->tablet_split.right_id)==client_id)return 0;
+		return wm_tablet_split_swap(state);
+	case KEY_UP:
+		return frame?wm_frame_toggle_maximize(state,frame):0;
+	case KEY_DOWN:
+		if(frame&&!split)return wm_frame_minimize(state,frame);
+		return wm_tablet_float_open(state,client_id);
+	default:
+		return 0;
+	}
 }
 
 static bool wm_tablet_split_divider_hit(

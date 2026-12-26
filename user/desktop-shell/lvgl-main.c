@@ -657,6 +657,12 @@ typedef struct shell_state{
 	/* The application that waits at the side for another to be chosen, and the choice of a card by key. */
 	uint32_t split_source_id;
 	uint64_t split_source_birth;
+	/* It gets the right side, and is what going back shows again. */
+	bool split_right;
+	bool split_back;
+	/* What the manager asked a second application for, until Recents opens for it. */
+	uint32_t split_asked_id;
+	uint64_t split_asked_birth;
 	lv_obj_t*task_key_frame;
 	uint32_t task_key_id;
 	bool gesture_chrome_revealed;
@@ -2942,6 +2948,29 @@ static void shell_follow_layout(shell_state*state,uint32_t id){
 	if(!birth||shell_show_placed(state,id,birth,title)<0)shell_nav_back(NULL);
 }
 
+/* A tablet's Recents makes the choice itself, as from the menu of a card; false where it has none. */
+static bool shell_split_asked(shell_state*state,uint32_t id,bool right){
+	struct wm_window_info*windows=NULL;
+	size_t count=0;
+	uint64_t birth=0;
+	if(shell_list_windows(state->wm_path,&windows,&count)==0)
+		for(size_t index=0;index<count;index++)
+			if(windows[index].id==id&&(windows[index].flags&WM_WINDOW_FLAG_LAYOUTS))birth=windows[index].birth;
+	free(windows);
+	if(!birth)return false;
+	if(gui_wm_client_choose_layout(state->wm_path,WM_LAYOUT_MODE_SPLIT,id,0)<0)
+		fprintf(stderr,"desktop-shell: take over the split of window %u: %s\n",id,strerror(errno));
+	state->layout_chooser_mode=state->layout_chooser_source=0;
+	state->split_right=right;
+	state->split_back=true;
+	state->split_asked_id=id;
+	state->split_asked_birth=birth;
+	shell_nav_tasks(NULL);
+	state->split_asked_id=0;
+	state->split_asked_birth=0;
+	return true;
+}
+
 /*
  * The launcher shortcut is pressed over whatever window has focus, so the
  * manager counts it, says so on the subscription, and the shell picks the
@@ -2997,6 +3026,10 @@ static void shell_poll_launcher_requests(shell_state*state,uint64_t now){
 		}
 	break;
 		case WM_NAV_ACTION_LAYOUT_SPLIT:
+			if(state->ui_mode==SHELL_MODE_MOBILE&&!shell_split_asked(
+				state,navigation.window_id,navigation.edge==WINDOW_GESTURE_EDGE_RIGHT
+			))shell_nav_tasks(NULL);
+		break;
 		case WM_NAV_ACTION_LAYOUT_FLOAT:
 		case WM_NAV_ACTION_LAYOUT_QUICK:
 			if(state->ui_mode==SHELL_MODE_MOBILE)shell_nav_tasks(NULL);
@@ -6825,13 +6858,16 @@ static int shell_show_placed(shell_state*state,uint32_t id,uint64_t birth,const 
 	return 0;
 }
 
-/* Recents again without the application at the side, and centred on it. */
+/* The application itself where it was asked from, or Recents again without it at the side, and centred on it. */
 static void shell_split_cancel(shell_state*state){
-	if(!state->split_source_id)return;
-	state->active_window_id=state->split_source_id;
-	state->active_window_birth=state->split_source_birth;
+	uint32_t id=state->split_source_id;
+	uint64_t birth=state->split_source_birth;
+	if(!id)return;
 	state->split_source_id=0;
 	state->split_source_birth=0;
+	if(state->split_back&&shell_activate_task_id(id,birth,NULL)==0)return;
+	state->active_window_id=id;
+	state->active_window_birth=birth;
 	shell_refresh_mobile_workspace(state);
 	if(state->window)(void)shell_present_blit(state->window);
 }
@@ -6855,6 +6891,7 @@ static int shell_task_menu_run(shell_state*state,uint32_t id,uint64_t birth,size
 	}
 	state->split_source_id=id;
 	state->split_source_birth=birth;
+	state->split_right=state->split_back=false;
 	shell_refresh_mobile_workspace(state);
 	if(state->window)(void)shell_present_blit(state->window);
 	return 0;
@@ -6982,9 +7019,13 @@ static int shell_pick_task(shell_state*state,uint32_t id,uint64_t birth){
 	);
 	if(!source)return shell_activate_task_id(id,birth,card?shell_task_card_title(card):NULL);
 	if(card&&!(shell_task_card_ref(card)->flags&WM_WINDOW_FLAG_SPLITS)){errno=ENOTSUP;return -1;}
-	if(gui_wm_client_split(state->wm_path,source,id,0)==0){
+	if(gui_wm_client_split(
+		state->wm_path,state->split_right?id:source,state->split_right?source:id,0
+	)==0){
 		state->split_source_id=0;
 		state->split_source_birth=0;
+		/* The left side has the focus, and the application this began with is to have it. */
+		if(state->split_right)(void)gui_wm_client_activate(state->wm_path,source,source_birth);
 		return shell_show_placed(state,source,source_birth,"App");
 	}
 	saved=errno;
@@ -7787,6 +7828,7 @@ static bool shell_mobile_test_task_menu(lv_obj_t*workspace){
 	};
 	shell_state*state=&shell_main;
 	const char*wm_path=state->wm_path;
+	lv_area_t area;
 	bool good=false;
 	state->wm_path="/desktop/test/no-manager";
 	state->ui_mode=SHELL_MODE_MOBILE;
@@ -7826,6 +7868,14 @@ static bool shell_mobile_test_task_menu(lv_obj_t*workspace){
 		state->mobile_view!=SHELL_MOBILE_TASKS)goto out;
 	/* There is nothing to choose once the application is gone, or is the only one. */
 	if(shell_task_menu_run(state,2,2,SHELL_TASK_MENU_SPLIT)<0)goto out;
+	/* One that is to get the right side waits there. */
+	lv_obj_get_coords(state->mobile_task_grid,&area);
+	if(area.x1!=160||area.x2!=319)goto out;
+	state->split_right=true;
+	shell_refresh_mobile_workspace(state);
+	lv_obj_update_layout(state->mobile_tasks_layer);
+	lv_obj_get_coords(state->mobile_task_grid,&area);
+	if(state->split_source_id!=2||area.x1||area.x2!=159)goto out;
 	shell_test_window_count=1;
 	shell_refresh_mobile_workspace(state);
 	if(state->split_source_id||shell_task_card_count(state)!=1U||
@@ -8206,8 +8256,8 @@ static void shell_nav_tasks(lv_event_t*event){
 	shell_main.recents_origin_window_id=from_app?shell_main.active_window_id:0;
 	shell_main.recents_origin_window_birth=from_app?shell_main.active_window_birth:0;
 	shell_main.mobile_tasks_from_app=from_app;
-	shell_main.split_source_id=0;
-	shell_main.split_source_birth=0;
+	shell_main.split_source_id=shell_main.split_asked_id;
+	shell_main.split_source_birth=shell_main.split_asked_birth;
 	if(shell_push_view(&shell_main,SHELL_MOBILE_TASKS)<0){
 		fprintf(stderr,"desktop-shell: mobile history: %s\n",strerror(errno));
 		return;
@@ -12198,7 +12248,7 @@ static bool shell_build_mobile_tasks(shell_state*state){
 	}
 	grid=lv_obj_create(state->mobile_tasks_layer);
 	lv_obj_set_size(grid,side?(int32_t)row_w:LV_PCT(100),LV_PCT(100));
-	if(side)lv_obj_align(grid,LV_ALIGN_TOP_RIGHT,0,0);
+	if(side)lv_obj_align(state->split_right?side:grid,LV_ALIGN_TOP_RIGHT,0,0);
 	lv_obj_set_style_bg_opa(grid,LV_OPA_TRANSP,0);
 	lv_obj_set_style_border_width(grid,0,0);
 	lv_obj_set_style_pad_hor(grid, edge, 0);

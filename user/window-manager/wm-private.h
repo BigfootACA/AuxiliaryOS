@@ -237,6 +237,8 @@ typedef struct wm_gesture_extra{
 	uint32_t layout_pending_ids[2];
 	uint32_t layout_source_id;
 	uint32_t layout_selected_id;
+	/* The side a tablet's split keeps for the source: WINDOW_GESTURE_EDGE_RIGHT, or the left one. */
+	uint32_t layout_edge;
 	uint32_t layout_targets[WM_LAYOUT_TARGET_MAX];
 	size_t layout_target_count;
 	bool back_waiting;
@@ -943,6 +945,8 @@ extern int wm_tablet_split_open(
 	wm_state*state,uint32_t left_id,uint32_t right_id,uint32_t source_id,uint32_t ratio
 );
 extern int wm_tablet_float_open(wm_state*state,uint32_t client_id);
+/* An arrow with Meta held, for the application with the focus on a tablet without frames. */
+extern int wm_tablet_key(wm_state*state,uint32_t client_id,uint16_t code);
 extern int wm_tablet_split_set_ratio(wm_state*state,uint32_t ratio);
 extern int wm_tablet_split_apply(wm_state*state);
 extern bool wm_tablet_split_contains(const wm_state*state,uint32_t client_id);
@@ -1003,6 +1007,8 @@ extern int wm_gesture_choose_layout(
 	wm_state*state,uint32_t mode,uint32_t source_id,uint32_t target_id
 );
 extern int wm_gesture_split_windows(wm_state*state);
+/* The same for the window with the focus, floating or not, which gets the side it names. */
+extern int wm_gesture_split_beside(wm_state*state,bool right);
 extern int wm_gesture_float_window(wm_state*state);
 extern int wm_gesture_choose_layout(
 	wm_state*state,uint32_t mode,uint32_t source_id,uint32_t target_id

@@ -106,6 +106,7 @@ extern int gui_wm_client_ime_request(const char*path,bool shown);
 extern int gui_wm_client_inject_key(const char*path,uint32_t keycode,bool pressed);
 /* A key for one window, whatever has the focus: the shell's Back for the app in front. */
 extern int gui_wm_client_send_key(const char*path,uint32_t window_id,uint64_t birth,uint32_t keycode,bool pressed);
+/* A target of 0 chooses none, and ends the choice. */
 extern int gui_wm_client_choose_layout(
 	const char*path,uint32_t mode,uint32_t source_id,uint32_t target_id
 );
