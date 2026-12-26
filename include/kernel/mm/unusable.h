@@ -28,6 +28,7 @@
  */
 #define MM_UNUSABLE_PROP "auxiliaryos,unusable-memory"
 #define MM_KEXEC_HANDOVER_PROP "auxiliaryos,kexec-handover"
+#define MM_SHARED_PROP "auxiliaryos,shared-memory"
 #define MM_UNUSABLE_MAGIC 0x4158554dU	/* "AXUM" */
 #define MM_UNUSABLE_VERSION 2U
 #define MM_UNUSABLE_MAX_RANGES 64U
@@ -48,6 +49,14 @@ extern int mm_unusable_check(const void*data,size_t len);
  * every page unusable at first, and panics on the fatal call.
  */
 extern void mm_unusable_init(bool fatal);
+
+/*
+ * Compare a list of the memory the old system shares with other owners to the
+ * bitmap, and warn of each entry it does not mark whole; *unmarked is their
+ * number. Gives 0, or why the list cannot be used: ENODATA when the old system
+ * could not make it, else as mm_unusable_check() does.
+ */
+extern int mm_shared_check(const void*data,size_t len,unsigned*unmarked);
 
 /* Whether a bitmap is in force: false on every boot that is not a kexec handover. */
 extern bool mm_unusable_active(void);

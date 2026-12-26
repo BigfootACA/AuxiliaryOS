@@ -88,6 +88,47 @@ static void unusable_format(void){
 	check(mm_unusable_check(buf,len)==EINVAL,"unusable bitmap: too many ranges are refused");
 }
 
+static size_t shared_fixture(uint8_t*list,uint32_t version,uint64_t base,uint64_t size){
+	static const uint8_t zero[4];
+	size_t header=version==2U?16:8;
+	memset(list,0,48);
+	put_be32(list,version);
+	put_be32(list+4,2);
+	put_be64(list+header,FIX_BASE1);
+	put_be64(list+header+8,4*PAGE_SIZE);
+	put_be64(list+header+16,base);
+	put_be64(list+header+24,size);
+	if(version==2U)put_be32(list+8,crc32_update(crc32_update(crc32_update(0,list,8),zero,4),list+12,48-12));
+	return header+32;
+}
+
+/* The list of memory the old system shares, against the bitmap in force. */
+static void unusable_shared(void){
+	uint8_t list[48];
+	unsigned unmarked=0;
+	size_t len=shared_fixture(list,1,FIX_BASE0+0x40,0);
+	check(!mm_shared_check(list,len,&unmarked)&&!unmarked,"shared memory: entries the bitmap marks are fine");
+	len=shared_fixture(list,1,PG(FIX_BASE0,2)+0x40,0);
+	check(!mm_shared_check(list,len,&unmarked)&&unmarked==1U,"shared memory: a free page an address lies in is told");
+	len=shared_fixture(list,1,PG(FIX_BASE0,1),0);
+	check(!mm_shared_check(list,len,&unmarked)&&!unmarked,"shared memory: without a length the page after it is not judged");
+	len=shared_fixture(list,1,PG(FIX_BASE0,1),PAGE_SIZE+1);
+	check(!mm_shared_check(list,len,&unmarked)&&unmarked==1U,"shared memory: with one its last page is");
+	check(mm_shared_check(list,len-1,&unmarked)==EINVAL,"shared memory: one shorter than its entries is not read");
+	check(mm_shared_check(list,len+4,&unmarked)==EINVAL,"shared memory: nor one that ends within an entry");
+	check(mm_shared_check(list,0,&unmarked)==EINVAL,"shared memory: nor an empty one");
+	len=shared_fixture(list,1,PG(FIX_BASE0,1),UINT64_MAX);
+	check(mm_shared_check(list,len,&unmarked)==EINVAL,"shared memory: nor one with an entry without an end");
+	len=shared_fixture(list,2,PG(FIX_BASE0,2),0);
+	check(!mm_shared_check(list,len,&unmarked)&&unmarked==1U,"shared memory: the version with a checksum is read");
+	list[20]^=1;
+	check(mm_shared_check(list,len,&unmarked)==EBADMSG,"shared memory: and not when that does not match");
+	len=shared_fixture(list,3,PG(FIX_BASE0,2),0);
+	check(mm_shared_check(list,len,&unmarked)==EPROTONOSUPPORT,"shared memory: a later version is not");
+	len=shared_fixture(list,0,PG(FIX_BASE0,2),0);
+	check(mm_shared_check(list,len,&unmarked)==ENODATA,"shared memory: a list the old system could not make is told apart");
+}
+
 /* What a bitmap in force says about pages and runs. */
 static void unusable_queries(void){
 	uint8_t buf[80];
@@ -99,6 +140,7 @@ static void unusable_queries(void){
 		return;
 	}
 	check(mm_unusable_active(),"unusable bitmap: a set bitmap is in force");
+	unusable_shared();
 	check(mm_page_unusable(FIX_BASE0>>PAGE_SIZE_BITS)&&!mm_page_unusable((FIX_BASE0>>PAGE_SIZE_BITS)+2),
 		"unusable bitmap: set bits are unusable, clear ones usable");
 	check(mm_page_unusable((FIX_BASE0>>PAGE_SIZE_BITS)+20)&&mm_page_unusable((FIX_BASE0>>PAGE_SIZE_BITS)-1),

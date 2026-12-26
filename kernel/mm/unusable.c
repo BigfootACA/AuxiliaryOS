@@ -101,6 +101,54 @@ static void unusable_adopt(const uint8_t*bytes){
 	unusable_marked*=PAGE_SIZE;
 }
 
+/*
+ * The old system's list of the memory other owners may write (its format is in
+ * arch/arm64/cpu/fmreclaim-internal.h) against the bitmap in force. Only told:
+ * a page that is free there may be one its driver gave back and still names.
+ */
+int mm_shared_check(const void*data,size_t len,unsigned*unmarked){
+	static const uint8_t zero[4];
+	const uint8_t*list=data;
+	size_t header=8U;
+	uint32_t version,count;
+	*unmarked=0;
+	if(len<header)return EINVAL;
+	version=be32(list),count=be32(list+4);
+	/* the old system could not make it; the count says why */
+	if(!version)return ENODATA;
+	if(version>2U)return EPROTONOSUPPORT;
+	if(version==2U){
+		header=16U;
+		if(len<header)return EINVAL;
+		uint32_t crc=crc32_update(crc32_update(0,list,8),zero,4);
+		if(crc32_update(crc,list+12,len-12U)!=be32(list+8))return EBADMSG;
+	}
+	if((len-header)%16U||count>(len-header)/16U)return EINVAL;
+	for(uint32_t i=0;i<count;i++){
+		uint64_t base=be64(list+header+i*16U),size=be64(list+header+i*16U+8U);
+		if(base>UINT64_MAX-2U*PAGE_SIZE||size>UINT64_MAX-2U*PAGE_SIZE-base)return EINVAL;
+		/* without a length, only the page the address lies in is known */
+		uintn_t at=(uintn_t)round_down(base,PAGE_SIZE),end=(uintn_t)round_up(base+(size?size:1U),PAGE_SIZE);
+		if(!mm_usable_next(&at,end))continue;
+		if((*unmarked)++<8U)log_warn("the old system shares 0x%"FMT_HN" with another owner, but its bitmap leaves 0x%"FMT_HN" free",
+			(uintn_t)base,at);
+	}
+	return 0;
+}
+
+static void shared_report(int chosen){
+	int len=0,r;
+	unsigned unmarked=0;
+	const void*list=fdt_getprop(fdt_address,chosen,MM_SHARED_PROP,&len);
+	if(!list){
+		log_warn("the old system gives no list of the memory it shares with other owners");
+		return;
+	}
+	r=mm_shared_check(list,(size_t)MAX(len,0),&unmarked);
+	if(r)log_warn("list of the memory the old system shares with other owners not used: %s",strerror(r));
+	else if(unmarked)log_warn("%u entries of the list of shared memory are not marked unusable",unmarked);
+}
+
 /* A handover whose bitmap cannot be used, before the boot may say so: every page counts as unusable. */
 static bool unusable_refused;
 
@@ -131,6 +179,7 @@ void mm_unusable_init(bool fatal){
 	/* again: the tree was mapped anew since; only the pointers change */
 	if(!again)log_info("unusable-memory bitmap: %u ranges, %llu MiB the old system keeps",
 		unusable_count,(unsigned long long)(unusable_marked>>20));
+	if(handover&&fatal)shared_report(chosen);
 }
 
 bool mm_unusable_active(void){
