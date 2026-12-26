@@ -320,7 +320,7 @@ static int mount_move_guard(file*fo,file*folder,const char*name,char*paths,mount
 	char*now=paths+3*FILE_PATH_MAX;
 	for(;;){
 		int r=mount_move_paths(fo,folder,name,paths);
-		if(r||(r=filesystem_mount_path_move_begin(paths,paths+2*FILE_PATH_MAX,guard)))return r;
+		if(r||(r=filesystem_mount_path_move_begin(fo,paths,paths+2*FILE_PATH_MAX,guard)))return r;
 		// a folder above may have moved before the guard was there
 		if(!(r=mount_move_paths(fo,folder,name,now))&&!strcmp(paths,now)&&
 			!strcmp(paths+FILE_PATH_MAX,now+FILE_PATH_MAX)&&

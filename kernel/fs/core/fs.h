@@ -80,11 +80,17 @@ typedef enum mount_guard_kind{
  * and let go of every lock before filesystem_mount_remove_wait(), which only a
  * fatal signal ends. No mount lock is held while the guarded work runs, so a
  * file system which does not answer keeps only what overlaps its paths waiting.
+ * Overlapping is in one mount namespace, or in another one which has the file
+ * system being changed at those paths: equal strings alone are nothing.
  */
 typedef struct mount_remove_guard{
 	struct mount_remove_guard*next;
 	struct task*owner;
 	const char*path,*name,*other;
+	/* Referenced; NULL, when none could be had, overlaps every other. */
+	struct mnt_namespace*ns;
+	/* Whose names a removal or move changes. */
+	filesystem*fs;
 	dev_t dev,parent_dev;
 	uint64_t ino,parent_ino;
 	file_type type;
@@ -92,7 +98,7 @@ typedef struct mount_remove_guard{
 }mount_remove_guard;
 
 extern int filesystem_mount_path_remove_begin(file*fo,const char*path,mount_remove_guard*guard);
-extern int filesystem_mount_path_move_begin(const char*from,const char*to,mount_remove_guard*guard);
+extern int filesystem_mount_path_move_begin(file*fo,const char*from,const char*to,mount_remove_guard*guard);
 /*
  * Pins the paths, then waits for the moves already there. With refuse, one below
  * path is EBUSY at once, as for the unmount of what is being renamed in.

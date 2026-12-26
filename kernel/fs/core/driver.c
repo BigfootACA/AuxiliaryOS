@@ -315,8 +315,8 @@ static filesystem_sync_test_hook sync_test_hook;
 /* A move of mount paths under way, which path walks under either wait for. */
 typedef struct mount_move_mark{
 	struct mount_move_mark*next;
-	task*owner;
-	const char*from,*to;
+	/* From path to other; a rename is a MOVE, a PIN stays in its namespace. */
+	mount_remove_guard what;
 	bool active;
 }mount_move_mark;
 static mount_move_mark*mount_moves;
@@ -334,7 +334,8 @@ static filesystem_move_commit_test_hook move_commit_test_hook;
 static void*move_commit_test_context;
 static filesystem_umount_detach_test_hook umount_detach_test_hook;
 static void*umount_detach_test_context;
-static bool mount_move_path_blocked_locked(const char*path);
+static bool mount_move_path_blocked_locked(mnt_namespace*ns,const char*path);
+static bool mount_identity_overlaps_locked(const mount_remove_guard*a,const mount_remove_guard*b);
 static bool mount_overlaps_unmount_locked(mnt_namespace*ns,const char*path);
 static bool mount_remove_entry_blocked_locked(mount_entry*entry);
 
@@ -367,8 +368,14 @@ void filesystem_set_move_commit_test_hook(
 }
 
 /* mount_lock is held; mark, from and to stay until mount_move_end(). */
-static void mount_move_begin_locked(mount_move_mark*mark,const char*from,const char*to){
-	*mark=(mount_move_mark){.next=mount_moves,.owner=task_current(),.from=from,.to=to,.active=true};
+static void mount_move_begin_locked(
+	mount_move_mark*mark,mount_guard_kind kind,mnt_namespace*ns,filesystem*fs,
+	const char*from,const char*to
+){
+	ns_get(&ns->ns);
+	*mark=(mount_move_mark){.next=mount_moves,.active=true,.what={
+		.owner=task_current(),.ns=ns,.fs=fs,.path=from,.other=to,.kind=kind,
+	}};
 	mount_moves=mark;
 }
 
@@ -381,6 +388,8 @@ static void mount_move_end(mount_move_mark*mark){
 	mark->active=false;
 	spinlock_unlock(&mount_lock);
 	wait_queue_wake_all(&mount_move_wait);
+	// releasing it takes mount_lock
+	ns_put(&mark->what.ns->ns);
 }
 
 void filesystem_set_umount_detach_test_hook(
@@ -557,12 +566,33 @@ static bool mount_path_contains(const char*parent,const char*path){
 	return path[len]==0||path[len]=='/';
 }
 
-static bool mount_move_path_blocked_locked(const char*path){
+/* Whether a walk of path in ns is under what is being moved. */
+static bool mount_move_path_blocked_locked(mnt_namespace*ns,const char*path){
 	task*current=task_current();
+	const mount_remove_guard walk={.ns=ns,.path=path,.kind=MOUNT_GUARD_PIN};
 	for(const mount_move_mark*mark=mount_moves;mark;mark=mark->next){
-		if(current&&current==mark->owner)continue;
-		if(mount_path_contains(mark->from,path)||mount_path_contains(mark->to,path))return true;
+		if(current&&current==mark->what.owner)continue;
+		if((mount_path_contains(mark->what.path,path)||mount_path_contains(mark->what.other,path))&&
+			mount_identity_overlaps_locked(&mark->what,&walk))return true;
 	}
+	return false;
+}
+
+/* The same for the current namespace, mount_lock not held. */
+static bool mount_move_path_blocked(const char*path){
+	mnt_namespace*ns=mnt_ns_current();
+	spinlock_lock(&mount_lock);
+	const bool blocked=mount_move_path_blocked_locked(ns,path);
+	spinlock_unlock(&mount_lock);
+	if(ns)ns_put(&ns->ns);
+	return blocked;
+}
+
+/* Whether any move under way shows in ns. */
+static bool mount_moves_reach_locked(mnt_namespace*ns){
+	const mount_remove_guard walk={.ns=ns,.kind=MOUNT_GUARD_PIN};
+	for(const mount_move_mark*mark=mount_moves;mark;mark=mark->next)
+		if(mount_identity_overlaps_locked(&mark->what,&walk))return true;
 	return false;
 }
 
@@ -596,15 +626,18 @@ fs_mount_restart_action filesystem_mount_restart_retry(uint64_t*deadline){
 		*deadline=0;
 		return action;
 	}
+	/* Only moves which show in this namespace can have asked for the restart. */
+	mnt_namespace*ns=mnt_ns_current();
 	spinlock_lock(&mount_lock);
-	if(unlikely(!mount_moves)){
+	if(unlikely(!mount_moves_reach_locked(ns))){
 		*deadline=0;
 		spinlock_unlock(&mount_lock);
+		if(ns)ns_put(&ns->ns);
 		return action;
 	}
 	if(!*deadline)*deadline=timer_deadline(timer_read_milliseconds(),1000);
 	action=FS_MOUNT_RESTART_WAITED;
-	while(mount_moves){
+	while(mount_moves_reach_locked(ns)){
 		now=timer_read_milliseconds();
 		if(now>=*deadline){
 			action=FS_MOUNT_RESTART_EXPIRED;
@@ -615,7 +648,7 @@ fs_mount_restart_action filesystem_mount_restart_retry(uint64_t*deadline){
 		);
 		if(r==ETIMEDOUT){
 			now=timer_read_milliseconds();
-			action=mount_moves?FS_MOUNT_RESTART_EXPIRED:
+			action=mount_moves_reach_locked(ns)?FS_MOUNT_RESTART_EXPIRED:
 				FS_MOUNT_RESTART_WAITED;
 			break;
 		}
@@ -626,6 +659,7 @@ fs_mount_restart_action filesystem_mount_restart_retry(uint64_t*deadline){
 		}
 	}
 	spinlock_unlock(&mount_lock);
+	if(ns)ns_put(&ns->ns);
 	if(action==FS_MOUNT_RESTART_EXPIRED&&mount_restart_expired_test_hook)
 		mount_restart_expired_test_hook(mount_restart_expired_test_context,*deadline,now);
 	return action;
@@ -644,17 +678,11 @@ int filesystem_mount_move_path_create_check(file*parent,const char*name){
 	else written=snprintf(path+length,sizeof(path)-length,"/%s",name);
 	if(written<0||(size_t)written>=sizeof(path)-length){
 		/* The parent alone still tells us whether the child is gated. */
-		spinlock_lock(&mount_lock);
-		bool blocked=mount_move_path_blocked_locked(path);
-		spinlock_unlock(&mount_lock);
-		if(!blocked)return 0;
+		if(!mount_move_path_blocked(path))return 0;
 		filesystem_mount_restart_mark();
 		return EAGAIN;
 	}
-	spinlock_lock(&mount_lock);
-	bool blocked=mount_move_path_blocked_locked(path);
-	spinlock_unlock(&mount_lock);
-	if(!blocked)return 0;
+	if(!mount_move_path_blocked(path))return 0;
 	filesystem_mount_restart_mark();
 	return EAGAIN;
 }
@@ -668,7 +696,7 @@ int filesystem_lookup_file_mount(
 	*mount=NULL,*fs=NULL,*alias=NULL;
 	if(unlikely(!(ns=mnt_ns_current())))RET(ENOENT);
 	spinlock_lock(&mount_lock);
-	if(mount_move_path_blocked_locked(path))r=EAGAIN;
+	if(mount_move_path_blocked_locked(ns,path))r=EAGAIN;
 	else if((e=mount_lookup_locked(ns,path))&&
 		(!e->mounting||e->activating_owner==task_current())){
 		*mount=file_mount_ref(e);
@@ -690,7 +718,7 @@ int filesystem_lookup_mount_checked(const char*path,filesystem**out){
 	if(unlikely(!(ns=mnt_ns_current())))RET(ENOENT);
 	spinlock_lock(&mount_lock);
 	mount_entry*e=mount_lookup_locked(ns,path);
-	if((e&&e->shutting_down)||mount_move_path_blocked_locked(path))r=EAGAIN;
+	if((e&&e->shutting_down)||mount_move_path_blocked_locked(ns,path))r=EAGAIN;
 	else if(e&&!e->mounting)fs=filesystem_ref(e->fs);
 	spinlock_unlock(&mount_lock);
 	ns_put(&ns->ns);
@@ -724,33 +752,55 @@ bool filesystem_mount_move_path_has_mounts(file*at,const char*from){
 	return found;
 }
 
-static mount_entry*mount_covering_locked(mnt_namespace*ns,const char*path){
+/* The mount which covers the folder path's name is in, without copying that. */
+static mount_entry*mount_covering_parent_locked(mnt_namespace*ns,const char*path){
 	mount_entry*best=NULL;
-	size_t best_len=0,len;
+	size_t best_len=0,len,parent;
+	const char*slash=strrchr(path,'/');
 	list*l;
+	parent=slash&&slash!=path?(size_t)(slash-path):1;
 	if(ns&&(l=list_first(ns->mounts)))do{
 		container_val(entry,l,mount_entry,list);
-		if(!mount_path_contains(entry->path,path))continue;
 		len=strlen(entry->path);
-		if(len<best_len)continue;
+		if(!len||len>parent||len<best_len||strncmp(entry->path,path,len))continue;
+		if(len>1&&len<parent&&path[len]!='/')continue;
 		best=entry,best_len=len;
 	}while((l=list_next(l)));
 	return best;
 }
 
+/*
+ * Whether a change of the name at path in fs shows in ns. A mount still being
+ * made may fail and leave what it covers, so it hides nothing.
+ */
+static bool mount_shows_locked(mnt_namespace*ns,const filesystem*fs,const char*path){
+	const mount_entry*entry=mount_covering_parent_locked(ns,path);
+	return !entry||entry->mounting||entry->fs==fs;
+}
+
+/* Whether what guard changes shows in ns, which is not its own. */
+static bool mount_guard_reaches_locked(const mount_remove_guard*guard,mnt_namespace*ns){
+	if(guard->kind==MOUNT_GUARD_PIN)return false;
+	return mount_shows_locked(ns,guard->fs,guard->path)||
+		(guard->other&&mount_shows_locked(ns,guard->fs,guard->other));
+}
+
+/*
+ * Whether two users of overlapping paths are about the same names: guards and
+ * marks alike. The strings are compared first, as this walks the mounts.
+ */
+static bool mount_identity_overlaps_locked(const mount_remove_guard*a,const mount_remove_guard*b){
+	return !a->ns||!b->ns||a->ns==b->ns||
+		mount_guard_reaches_locked(a,b->ns)||mount_guard_reaches_locked(b,a->ns);
+}
+
 static bool mount_same_view_locked(
 	mnt_namespace*current,mnt_namespace*ns,const char*path
 ){
-	char parent[FILE_PATH_MAX];
-	char*slash;
 	mount_entry*left,*right;
 	if(current==ns)return true;
-	strlcpy(parent,path,sizeof(parent));
-	slash=strrchr(parent,'/');
-	if(slash==parent)parent[1]=0;
-	else if(slash)*slash=0;
-	left=mount_covering_locked(current,parent);
-	right=mount_covering_locked(ns,parent);
+	left=mount_covering_parent_locked(current,path);
+	right=mount_covering_parent_locked(ns,path);
 	if(!left||!right)return false;
 	return left->fs==right->fs&&left->alias==right->alias&&
 		!strcmp(left->path,right->path);
@@ -850,17 +900,18 @@ int filesystem_mount_move_prepare(
 		mnt_namespace*ns=plan->namespaces[index];
 		list*l;
 		spinlock_lock(&mount_lock);
-		if(mount_overlaps_unmount_locked(ns,from)||
-			mount_overlaps_unmount_locked(ns,to)){
-			spinlock_unlock(&mount_lock);
-			r=EBUSY;
-			break;
-		}
 		bool forward=mount_same_view_locked(current,ns,from);
 		bool reverse=exchange&&mount_same_view_locked(current,ns,to);
 		if(!forward&&!reverse){
 			spinlock_unlock(&mount_lock);
 			continue;
+		}
+		// what a namespace with other files there unmounts is nothing to this
+		if(mount_overlaps_unmount_locked(ns,from)||
+			mount_overlaps_unmount_locked(ns,to)){
+			spinlock_unlock(&mount_lock);
+			r=EBUSY;
+			break;
 		}
 		if((mount_lookup_locked(ns,to)&&!mount_path_contains(from,to))||
 			(exchange&&mount_lookup_locked(ns,from))){
@@ -910,7 +961,7 @@ int filesystem_mount_move_prepare(
 		strlcpy(plan->from,from,sizeof(plan->from));
 		strlcpy(plan->to,to,sizeof(plan->to));
 		spinlock_lock(&mount_lock);
-		mount_move_begin_locked(&plan->mark,plan->from,plan->to);
+		mount_move_begin_locked(&plan->mark,MOUNT_GUARD_MOVE,current,folder->fs,plan->from,plan->to);
 		spinlock_unlock(&mount_lock);
 	}
 	*out=plan;
@@ -1154,20 +1205,27 @@ static bool mount_paths_overlap(const char*a,const char*b){
 	return b&&(mount_path_contains(a,b)||mount_path_contains(b,a));
 }
 
-/* The first guard of one of the kinds at, above or below path. */
-static mount_remove_guard*mount_guard_find_locked(const char*path,unsigned kinds){
+/* Whether a path of one is at, above or below one of the other's, of the same files. */
+static bool mount_guards_meet_locked(const mount_remove_guard*a,const mount_remove_guard*b){
+	return (mount_paths_overlap(a->path,b->path)||mount_paths_overlap(a->path,b->other)||
+		(a->other&&(mount_paths_overlap(a->other,b->path)||mount_paths_overlap(a->other,b->other))))&&
+		mount_identity_overlaps_locked(a,b);
+}
+
+/* The first guard of one of the kinds which what meets. */
+static mount_remove_guard*mount_guard_find_locked(const mount_remove_guard*what,unsigned kinds){
 	for(mount_remove_guard*guard=mount_remove_guards;guard;guard=guard->next)
-		if((kinds&(1U<<guard->kind))&&
-			(mount_paths_overlap(path,guard->path)||mount_paths_overlap(path,guard->other)))return guard;
+		if((kinds&(1U<<guard->kind))&&mount_guards_meet_locked(what,guard))return guard;
 	return NULL;
 }
 
 /* What no mount may be put on: a name going away, or one another task is moving. */
-static bool mount_overlaps_guard_locked(const char*path){
+static bool mount_overlaps_guard_locked(mnt_namespace*ns,const char*path){
 	task*current=task_current();
+	const mount_remove_guard mounted={.ns=ns,.path=path,.kind=MOUNT_GUARD_PIN};
 	for(mount_remove_guard*guard=mount_remove_guards;guard;guard=guard->next){
 		if(guard->kind==MOUNT_GUARD_PIN||(guard->kind==MOUNT_GUARD_MOVE&&guard->owner==current))continue;
-		if(mount_paths_overlap(path,guard->path)||mount_paths_overlap(path,guard->other))return true;
+		if(mount_guards_meet_locked(&mounted,guard))return true;
 	}
 	return false;
 }
@@ -1175,7 +1233,7 @@ static bool mount_overlaps_guard_locked(const char*path){
 static bool mount_overlaps_unmount_locked(mnt_namespace*ns,const char*path){
 	list*l;
 	if(unlikely(!path))return true;
-	if(mount_overlaps_guard_locked(path))return true;
+	if(mount_overlaps_guard_locked(ns,path))return true;
 	if(ns&&(l=list_first(ns->mounts)))do{
 		container_val(entry,l,mount_entry,list);
 		if(!entry->unmounting)continue;
@@ -1215,32 +1273,42 @@ bool filesystem_mount_remove_file_blocked(file*fo){
 
 bool filesystem_mount_remove_path_blocked(const char*path){
 	bool blocked;
+	mnt_namespace*ns=mnt_ns_current();
+	const mount_remove_guard look={.ns=ns,.path=path,.kind=MOUNT_GUARD_PIN};
 	spinlock_lock(&mount_lock);
-	blocked=mount_guard_find_locked(path,1U<<MOUNT_GUARD_REMOVE)!=NULL;
+	blocked=mount_guard_find_locked(&look,1U<<MOUNT_GUARD_REMOVE)!=NULL;
 	spinlock_unlock(&mount_lock);
+	if(ns)ns_put(&ns->ns);
 	return blocked;
 }
 
 #define MOUNT_GUARD_ALL ((1U<<MOUNT_GUARD_REMOVE)|(1U<<MOUNT_GUARD_MOVE)|(1U<<MOUNT_GUARD_PIN))
 
-/* Links guard unless one of kinds overlaps path or other; mount_lock is held. */
-static int mount_guard_add_locked(mount_remove_guard*guard,const char*path,const char*other,unsigned kinds){
-	mount_remove_guard*found=mount_guard_find_locked(path,kinds);
-	if(!found&&other)found=mount_guard_find_locked(other,kinds);
+/* Links guard unless it meets one of kinds; its namespace is taken here. */
+static int mount_guard_add(mount_remove_guard*guard,unsigned kinds){
+	int r=0;
+	guard->ns=mnt_ns_current();
+	spinlock_lock(&mount_lock);
+	mount_remove_guard*found=mount_guard_find_locked(guard,kinds);
 	// one within a removal or move of the same task would wait for itself
-	if(found)return found->owner==guard->owner?EBUSY:EAGAIN;
-	guard->next=mount_remove_guards,mount_remove_guards=guard;
-	return 0;
+	if(found)r=found->owner==guard->owner?EBUSY:EAGAIN;
+	else guard->next=mount_remove_guards,mount_remove_guards=guard;
+	spinlock_unlock(&mount_lock);
+	if(r&&guard->ns)ns_put(&guard->ns->ns);
+	return r;
 }
 
-int filesystem_mount_path_move_begin(const char*from,const char*to,mount_remove_guard*guard){
-	int r;
-	if(unlikely(!from||!to||!guard))RET(EINVAL);
-	*guard=(mount_remove_guard){.owner=task_current(),.path=from,.other=to,.kind=MOUNT_GUARD_MOVE};
-	spinlock_lock(&mount_lock);
-	r=mount_guard_add_locked(guard,from,to,MOUNT_GUARD_ALL);
-	spinlock_unlock(&mount_lock);
-	return r;
+/* The file system whose names a change of fo changes. */
+static filesystem*mount_guard_fs(file*fo){
+	return fo->parent&&fo->parent->fs?fo->parent->fs:fo->fs;
+}
+
+int filesystem_mount_path_move_begin(file*fo,const char*from,const char*to,mount_remove_guard*guard){
+	if(unlikely(!fo||!from||!to||!guard))RET(EINVAL);
+	*guard=(mount_remove_guard){
+		.owner=task_current(),.path=from,.other=to,.fs=mount_guard_fs(fo),.kind=MOUNT_GUARD_MOVE,
+	};
+	return mount_guard_add(guard,MOUNT_GUARD_ALL);
 }
 
 /* Whether a move other than by guard's task is in the way, inside: below path only. */
@@ -1248,11 +1316,10 @@ static bool mount_move_in_way_locked(const mount_remove_guard*guard,bool inside)
 	for(mount_remove_guard*other=mount_remove_guards;other;other=other->next){
 		if(other->kind!=MOUNT_GUARD_MOVE||other->owner==guard->owner)continue;
 		if(inside){
-			if(mount_path_contains(guard->path,other->path)||
-				mount_path_contains(guard->path,other->other))return true;
-		}else if(mount_paths_overlap(guard->path,other->path)||mount_paths_overlap(guard->path,other->other)||
-			(guard->other&&(mount_paths_overlap(guard->other,other->path)||
-			mount_paths_overlap(guard->other,other->other))))return true;
+			if((mount_path_contains(guard->path,other->path)||
+				mount_path_contains(guard->path,other->other))&&
+				mount_identity_overlaps_locked(guard,other))return true;
+		}else if(mount_guards_meet_locked(guard,other))return true;
 	}
 	return false;
 }
@@ -1261,6 +1328,7 @@ int filesystem_mount_path_pin(const char*path,const char*other,bool refuse,mount
 	int r=0;
 	if(unlikely(!path||!guard))RET(EINVAL);
 	*guard=(mount_remove_guard){.owner=task_current(),.path=path,.other=other,.kind=MOUNT_GUARD_PIN};
+	guard->ns=mnt_ns_current();
 	uintn_t flags=spinlock_lock_irqsave(&mount_lock);
 	// linked before waiting, so that new moves cannot keep it waiting for ever
 	guard->next=mount_remove_guards,mount_remove_guards=guard;
@@ -1277,19 +1345,15 @@ int filesystem_mount_path_remove_begin(
 	file*fo,const char*path,mount_remove_guard*guard
 ){
 	const char*slash;
-	int r;
 	if(unlikely(!fo||!path||!guard))RET(EINVAL);
 	slash=strrchr(path,'/');
 	*guard=(mount_remove_guard){
-		.owner=task_current(),.path=path,.name=slash?slash+1:path,
+		.owner=task_current(),.path=path,.name=slash?slash+1:path,.fs=mount_guard_fs(fo),
 		.dev=fo->fs?fo->fs->dev:0,.ino=file_inode_number(fo),.type=fo->type,
 		.parent_dev=fo->parent&&fo->parent->fs?fo->parent->fs->dev:0,
 		.parent_ino=fo->parent?file_inode_number(fo->parent):0,
 	};
-	spinlock_lock(&mount_lock);
-	r=mount_guard_add_locked(guard,path,NULL,MOUNT_GUARD_ALL);
-	spinlock_unlock(&mount_lock);
-	return r;
+	return mount_guard_add(guard,MOUNT_GUARD_ALL);
 }
 
 void filesystem_mount_path_remove_end(mount_remove_guard*guard){
@@ -1300,6 +1364,8 @@ void filesystem_mount_path_remove_end(mount_remove_guard*guard){
 	mount_remove_count++;
 	spinlock_unlock(&mount_lock);
 	wait_queue_wake_all(&mount_remove_queue);
+	// off the list, so nothing reads it; releasing it takes mount_lock
+	if(guard->ns)ns_put(&guard->ns->ns),guard->ns=NULL;
 }
 
 unsigned filesystem_mount_remove_ended(void){
@@ -2248,7 +2314,7 @@ int filesystem_move(file*source,file*target){
 			sizeof(updates[update_count].path));
 		update_count++;
 	}while((l=list_next(l)));
-	mount_move_begin_locked(&mark,source_path,target_path);
+	mount_move_begin_locked(&mark,MOUNT_GUARD_PIN,ns,NULL,source_path,target_path);
 	spinlock_unlock(&mount_lock);
 	if(move_commit_test_hook&&move_commit_test_hook(
 		move_commit_test_context,0)){
