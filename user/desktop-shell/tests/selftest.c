@@ -268,6 +268,8 @@ static void test_mobile_production_path(void){
 		"production app view follows an application started by something else after a launch that failed");
 	check_named(!(failures&32768U),
 		"production launch card waits for the next frame of an open application, and goes if it closes");
+	check_named(!(failures&65536U),
+		"production launch card stays at rest and keeps its content as the output turns");
 }
 
 static void test_axis_navigation(void){

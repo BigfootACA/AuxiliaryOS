@@ -484,6 +484,9 @@ typedef struct shell_state{
 	uint32_t launch_window_id;
 	uint64_t launch_window_birth;
 	uint64_t launch_wait_frame;
+	/* The card that answers this launch was there already, and whether it is the one with a title. */
+	bool launch_card_shown;
+	bool launch_card_titled;
 	bool launch_overlay_cleanup_pending;
 	uint64_t launch_overlay_cleanup_due_ms;
 	bool launch_measure_logged;
@@ -5309,6 +5312,7 @@ static void shell_begin_launch(
 	state->launch_window_birth=window?window->birth:0;
 	state->launch_wait_frame=window?window->frame:0;
 	state->launch_started_ms=shell_now_ms();
+	state->launch_card_shown=false;
 	state->launch_waiting=state->ui_mode==SHELL_MODE_MOBILE;
 	state->launch_measure_logged=false;
 	if(!state->launch_waiting)return;
@@ -7783,6 +7787,54 @@ out:
 	return good;
 }
 
+static void shell_anim_launch_expand(void*object,int32_t value);
+
+/* Whether the card is as large as the screen now is, with an icon and nothing in motion. */
+static bool shell_mobile_test_card_rests(const shell_state*state,bool titled){
+	lv_obj_t*card=state->launch_overlay,*icon=state->launch_overlay_icon;
+	lv_obj_t*title=state->launch_overlay_title;
+	if(!card||!icon||!title!=!titled)return false;
+	lv_obj_update_layout(card);
+	return lv_obj_get_width(card)==(int32_t)state->width&&
+		lv_obj_get_height(card)==(int32_t)state->height&&
+		!lv_anim_get(card,NULL)&&!lv_anim_get(icon,NULL)&&(!title||!lv_anim_get(title,NULL))&&
+		!lv_obj_get_style_translate_y(icon,LV_PART_MAIN);
+}
+
+/* The output turns with a card up: the new one takes over where that would have come to rest. */
+static bool shell_mobile_test_turned_card(lv_obj_t*workspace){
+	const uint32_t width=shell_main.width,height=shell_main.height,dpi=shell_main.prefs.dpi;
+	lv_obj_t*before=shell_main.mobile_workspace;
+	bool good=true;
+	shell_main.mobile_workspace=workspace;
+	shell_main.prefs.dpi=160;
+	strcpy(shell_main.launch_program,"/bin/turned");
+	for(unsigned titled=0;titled<2U;titled++){
+		shell_main.width=300,shell_main.height=200;
+		shell_main.launch_waiting=true;
+		shell_main.launch_card_shown=false;
+		shell_main.launch_origin_valid=!titled;
+		shell_main.launch_origin_x=shell_main.launch_origin_y=40;
+		shell_main.launch_origin_w=shell_main.launch_origin_h=48;
+		shell_show_launch_overlay(&shell_main);
+		good=good&&shell_main.launch_overlay&&shell_main.launch_overlay_icon&&(titled?
+			lv_anim_get(shell_main.launch_overlay_icon,shell_anim_translate_y):
+			lv_anim_get(shell_main.launch_overlay,shell_anim_launch_expand))!=NULL;
+		shell_main.launch_origin_valid=false;
+		shell_main.width=200,shell_main.height=300;
+		shell_show_launch_overlay(&shell_main);
+		good=good&&shell_mobile_test_card_rests(&shell_main,titled!=0);
+		shell_main.launch_waiting=false;
+		shell_hide_launch_overlay(&shell_main);
+	}
+	shell_main.launch_program[0]=0;
+	shell_main.launch_card_shown=false;
+	shell_main.width=width,shell_main.height=height;
+	shell_main.prefs.dpi=dpi;
+	shell_main.mobile_workspace=before;
+	return good;
+}
+
 /* An open application that has to draw anew is there with its next frame, and not at all once it closed. */
 static bool shell_mobile_test_awaits_frame(void){
 	static const char path[]="/desktop/test/awaited-frame";
@@ -8018,6 +8070,7 @@ unsigned desktop_shell_mobile_production_selftest(void){
 	if(!shell_mobile_test_enters_foreign_app())failures|=8192U;
 	if(!shell_mobile_test_follows_after_abort())failures|=16384U;
 	if(!shell_mobile_test_awaits_frame())failures|=32768U;
+	if(!shell_mobile_test_turned_card(workspace))failures|=65536U;
 	{
 		static const struct wm_window_info untitled={
 			.id=2,.birth=4,.flags=WINDOW_STATE_VISIBLE|WINDOW_STATE_FOCUSED,
@@ -12726,7 +12779,7 @@ static void shell_use_mobile_home_snapshot(shell_state *state){
 static void shell_show_launch_overlay(shell_state*state){
 	lv_obj_t*icon,*title;
 	int32_t ws_w,ws_h;
-	bool from_icon;
+	bool from_icon,again;
 	if(!state||!state->mobile_workspace||!state->launch_waiting||
 		!state->launch_program[0])return;
 	shell_hide_launch_overlay(state);
@@ -12735,8 +12788,12 @@ static void shell_show_launch_overlay(shell_state*state){
 	state->launch_overlay=lv_obj_create(state->mobile_workspace);
 	if(!state->launch_overlay)return;
 	shell_track_owned_object(state,state->launch_overlay);
-	from_icon=shell_motion_enabled(state)&&state->launch_origin_valid&&
+	/* Built anew, as the output turned: the window comes in as it would have, over a card at rest. */
+	again=state->launch_card_shown;
+	from_icon=!again&&shell_motion_enabled(state)&&state->launch_origin_valid&&
 		state->launch_origin_w&&state->launch_origin_h;
+	if(!again)state->launch_card_titled=!from_icon;
+	state->launch_card_shown=true;
 	ws_w=(int32_t)state->width;
 	ws_h=(int32_t)(state->height>state->status_h+state->nav_h?
 		state->height-state->status_h-state->nav_h:state->height);
@@ -12751,7 +12808,7 @@ static void shell_show_launch_overlay(shell_state*state){
 	lv_obj_set_style_bg_opa(state->launch_overlay,LV_OPA_COVER,0);
 	lv_obj_set_style_border_width(state->launch_overlay,0,0);
 	lv_obj_set_style_pad_all(state->launch_overlay,0,0);
-	if(!from_icon){
+	if(state->launch_card_titled){
 		lv_obj_set_flex_flow(state->launch_overlay,LV_FLEX_FLOW_COLUMN);
 		lv_obj_set_flex_align(
 			state->launch_overlay,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_CENTER
@@ -12767,9 +12824,9 @@ static void shell_show_launch_overlay(shell_state*state){
 	state->launch_overlay_icon=icon;
 	state->launch_overlay_title=NULL;
 	lv_obj_set_style_opa(state->launch_overlay,LV_OPA_COVER,0);
+	if(!state->launch_card_titled&&icon)lv_obj_center(icon);
 	if(from_icon){
 		lv_anim_t anim;
-		if(icon)lv_obj_center(icon);
 		lv_anim_init(&anim);
 		lv_anim_set_var(&anim,state->launch_overlay);
 		lv_anim_set_exec_cb(&anim,shell_anim_launch_expand);
@@ -12778,14 +12835,14 @@ static void shell_show_launch_overlay(shell_state*state){
 		lv_anim_set_duration(&anim,WM_LAUNCH_CARD_MS);
 		lv_anim_set_path_cb(&anim, shell_anim_path_quad_out);
 		lv_anim_start(&anim);
-	}else{
+	}else if(state->launch_card_titled){
 		title=lv_label_create(state->launch_overlay);
 		aux_lv_label_setup_ttf(title,aux_lv_font_normal(),0,state->active_title[0]?
 			state->active_title:_("Launching application"));
 		lv_obj_set_style_text_color(title,state->theme.foreground,0);
 		lv_obj_set_style_pad_top(title,(int32_t)shell_prefs_scale(16U,state->prefs.dpi),0);
 		state->launch_overlay_title=title;
-		if(shell_motion_enabled(state)){
+		if(!again&&shell_motion_enabled(state)){
 			int32_t slide_y=(int32_t)shell_prefs_scale(28U,state->prefs.dpi);
 			if(icon){
 				lv_obj_set_style_translate_y(icon,slide_y,0);
