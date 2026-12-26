@@ -19,8 +19,6 @@ extern void arm_enable_async_abort(void);
 extern void arm_disable_async_abort(void);
 extern void arm_enable_interrupts(void);
 extern void arm_disable_interrupts(void);
-extern void arm_enable_irq(void);
-extern void arm_disable_irq(void);
 extern void arm_enable_fiq(void);
 extern void arm_disable_fiq(void);
 extern void arm_enable_exceptions(void);
@@ -32,7 +30,6 @@ extern void arm_ins_sync_barrier(void);
 extern void arm_inv_tlb_local_el1(void);
 #if defined(HAVE_uintn_t)
 extern uintn_t arm_read_actlr(void);
-extern uintn_t arm_read_daif(void);
 extern uintn_t arm_read_cache_info(void);
 #if defined(HAVE_bool)
 extern bool arm_cache_type_note(void);
@@ -48,7 +45,6 @@ extern uintn_t arm_read_hcr(void);
 extern uintn_t arm_read_midr(void);
 extern uintn_t arm_read_mpidr(void);
 extern uintn_t arm_read_tpidr(void);
-extern uintn_t arm_read_tpidr_kernel(void);
 extern uintn_t arm_read_vbar(void);
 extern uintn_t arm_read_cntfrq(void);
 extern uintn_t arm_read_cntpct(void);
@@ -63,12 +59,10 @@ extern uintn_t arm_read_cntp_cval(void);
 extern uintn_t arm_read_cntv_cval(void);
 extern uintn_t arm_read_cntvoff(void);
 extern void arm_write_actlr(uintn_t);
-extern void arm_write_daif(uintn_t);
 extern void arm_write_cnt_hctl(uintn_t);
 extern void arm_write_cpacr(uintn_t);
 extern void arm_write_hcr(uintn_t);
 extern void arm_write_tpidr(uintn_t);
-extern void arm_write_tpidr_kernel(uintn_t);
 extern void arm_write_vbar(uintn_t);
 extern void arm_write_cntfrq(uintn_t);
 extern void arm_write_cntkctl(uintn_t);
@@ -94,6 +88,29 @@ extern void arm_inv_ins_cache_to_pou_by_mva(uintn_t val);
 #endif
 #if defined(header_func)
 #if defined(HAVE_uintn_t)
+/*
+ * PSTATE.DAIF and TPIDR_EL1 are read and written without an ISB: writing the
+ * one takes effect for what follows, and this PE reads back what it wrote to
+ * the other. Every lock and interrupt mask goes through these. "memory" keeps
+ * accesses inside the section a mask delimits, and volatile keeps a CPU
+ * pointer from being reused across a point where the task may have moved.
+ */
+header_func force_inline uintn_t arm_read_daif(void){
+	uintn_t value;
+	asm volatile("mrs %0, daif":"=r"(value));
+	return value;
+}
+header_func force_inline void arm_write_daif(uintn_t value){asm volatile("msr daif, %0"::"r"(value):"memory");}
+header_func force_inline void arm_enable_irq(void){asm volatile("msr daifclr, #2":::"memory");}
+header_func force_inline void arm_disable_irq(void){asm volatile("msr daifset, #2":::"memory");}
+header_func force_inline uintn_t arm_read_tpidr_kernel(void){
+	uintn_t value;
+	asm volatile("mrs %0, tpidr_el1":"=r"(value));
+	return value;
+}
+header_func force_inline void arm_write_tpidr_kernel(uintn_t value){
+	asm volatile("msr tpidr_el1, %0"::"r"(value):"memory");
+}
 header_func uintn_t arm_data_cache_line_length(void){return 4<<((arm_read_cache_info()>>16)&0xf);}
 header_func uintn_t arm_ins_cache_line_length(void){return 4<<(arm_read_cache_info()&0xf);}
 #endif
