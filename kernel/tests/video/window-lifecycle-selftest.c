@@ -221,6 +221,8 @@ static int frame_request_call(window_client*client,uint64_t generation,uint64_t 
 	ipcbus_write_map_begin(&args);
 	ipcbus_write_key(&args,"generation");ipcbus_write_int(&args,(int64_t)generation);
 	ipcbus_write_key(&args,"cookie");ipcbus_write_int(&args,(int64_t)cookie);
+	// far off, so that the frame clock does not grant on its own in between
+	ipcbus_write_key(&args,"earliestNs");ipcbus_write_int(&args,INT64_C(1)<<55);
 	ipcbus_write_map_end(&args);
 	r=ipcbus_writer_finish(&args,&data,&length);
 	if(!r){
@@ -309,10 +311,9 @@ static void test_frame_request_interleave(window_lifecycle_fixture*f){
 #endif
 
 static int window_lifecycle_flush(device*dev,const area*dirty){
-	window_lifecycle_fixture*f=container_of(
-		(display_device*)dev->data,window_lifecycle_fixture,display
-	);
-	if(f&&dirty)f->flushed=*dirty;
+	window_lifecycle_fixture*f=window_lifecycle_commit_fixture;
+	// the capability fixtures use this driver too, and the boot logo draws on every display
+	if(f&&dev==&f->dev&&dirty)f->flushed=*dirty;
 	return 0;
 }
 
@@ -668,6 +669,14 @@ static int call_as_nonowner(window_client*client,window_method_fn method,pid_t p
 	if(request.replying)ipcbus_writer_fini(&request.reply);
 	ipcbus_writer_fini(&args);
 	return r;
+}
+
+/*
+ * The delivery work empties the queue these tests read, and holds the client
+ * lock the manager only tries, answering EAGAIN until it is free.
+ */
+static void pause_events(window_lifecycle_fixture*f,bool pause){
+	__atomic_store_n(&f->windowdev.test_events_paused,pause,__ATOMIC_RELEASE);
 }
 
 /* The manager's own window stands in for an application's. */
@@ -2007,7 +2016,9 @@ static int window_lifecycle_selftest(void){
 	test_partial_present_content_failure(f);
 	test_hidden_partial_present_token(f);
 	test_owner_full_admin_stamp(f);
+	pause_events(f,true);
 	test_close_request(f);
+	pause_events(f,false);
 	r=window_client_create(&f->windowdev,1,1000,1000,0,0,AUX_ROLE_NONE,NULL,&first);
 	if(r)goto out;
 	if(!window_client_find(&f->windowdev,first->id,1)){
@@ -2044,8 +2055,10 @@ static int window_lifecycle_selftest(void){
 	r=call(second,window_method_manager_claim,0);
 	check(!r&&second->manager&&owner_is(f,second),"release permits the second client to claim");
 	(void)call(second,window_method_manager_release,0);
+	pause_events(f,true);
 	test_output_lock(f,first,second);
 	test_lock_input(f,first,second);
+	pause_events(f,false);
 	test_focus_follows_activity(f);
 	closer=start_close(first);
 	if(!closer){r=ENOMEM;goto out;}
