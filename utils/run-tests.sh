@@ -5904,6 +5904,10 @@ if [ "${CONFIG_FUSE_FS:-n}" = y ];then
 	expect_in "fuse" "$LOGDIR/fuse.log" \
 		'libfuse API tests: [1-9][0-9]* passed, 0 failed' \
 		"FUSE daemon mounts, POSIX operations, busy unmount and pending I/O abort work"
+	run_case "fuse-mount-lock" 4 yes "loglevel=6 poweroff_after_test ktest_only=mount-lock"
+	expect_in "fuse-mount-lock" "$LOGDIR/fuse-mount-lock.log" \
+		'ktest:[[:space:]]*[1-9][0-9]* passed, 0 failed' \
+		"a rename waiting for a FUSE server keeps only its own paths waiting"
 else
 	say "  skip fuse: CONFIG_FUSE_FS is not enabled"
 fi

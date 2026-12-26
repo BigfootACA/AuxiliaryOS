@@ -64,23 +64,41 @@ extern int file_write_access_track(file*fo);
 extern void file_write_access_drop(file*fo);
 extern bool filesystem_has_mount_below(file*fo);
 
+typedef enum mount_guard_kind{
+	/* a name on its way out; nothing is mounted on it */
+	MOUNT_GUARD_REMOVE,
+	/* a rename or move, from path to other, while its driver works */
+	MOUNT_GUARD_MOVE,
+	/* paths a change of the mounts relies on: no move or removal starts there */
+	MOUNT_GUARD_PIN,
+}mount_guard_kind;
+
 /*
- * A name on its way out, kept on the stack of the task that removes it, with
- * the path. Nothing is mounted on it, and another removal or a rename that
- * meets it waits for it: remove_begin returns EAGAIN, blocked true. For that,
- * read filesystem_mount_remove_ended() before looking, and let go of every
- * lock before filesystem_mount_remove_wait(), which only a fatal signal ends.
+ * Kept on the stack of the task, with the paths, which a rename or removal at,
+ * above or below them waits for: remove_begin and move_begin return EAGAIN,
+ * blocked true. For that, read filesystem_mount_remove_ended() before looking,
+ * and let go of every lock before filesystem_mount_remove_wait(), which only a
+ * fatal signal ends. No mount lock is held while the guarded work runs, so a
+ * file system which does not answer keeps only what overlaps its paths waiting.
  */
 typedef struct mount_remove_guard{
 	struct mount_remove_guard*next;
 	struct task*owner;
-	const char*path,*name;
+	const char*path,*name,*other;
 	dev_t dev,parent_dev;
 	uint64_t ino,parent_ino;
 	file_type type;
+	mount_guard_kind kind;
 }mount_remove_guard;
 
 extern int filesystem_mount_path_remove_begin(file*fo,const char*path,mount_remove_guard*guard);
+extern int filesystem_mount_path_move_begin(const char*from,const char*to,mount_remove_guard*guard);
+/*
+ * Pins the paths, then waits for the moves already there. With refuse, one below
+ * path is EBUSY at once, as for the unmount of what is being renamed in.
+ */
+extern int filesystem_mount_path_pin(const char*path,const char*other,bool refuse,mount_remove_guard*guard);
+/* Ends a guard of any kind. */
 extern void filesystem_mount_path_remove_end(mount_remove_guard*guard);
 extern bool filesystem_mount_remove_file_blocked(file*fo);
 extern bool filesystem_mount_remove_path_blocked(const char*path);

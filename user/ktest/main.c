@@ -20679,6 +20679,7 @@ int main(int argc,char**argv){
 	}
 #ifdef CONFIG_FUSE_FS
 	extern void test_fuse(void);
+	extern void test_mount_lock(void);
 	extern void test_toolbox_race(void);
 	extern void test_file_manager_race(void);
 #endif
@@ -20717,6 +20718,7 @@ int main(int argc,char**argv){
 			{"battstats",test_battstats},
 #ifdef CONFIG_FUSE_FS
 			{"fuse",test_fuse},
+			{"mount-lock",test_mount_lock},
 			{"toolbox-race",test_toolbox_race},
 			{"file-manager-race",test_file_manager_race},
 #endif

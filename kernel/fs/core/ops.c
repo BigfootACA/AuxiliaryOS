@@ -187,47 +187,49 @@ static int file_remove_created(file*fo,fs_driver*drv){
 }
 
 int file_remove(file*fo){
-	char path[FILE_PATH_MAX];
+	char*path;
 	fs_driver*drv;
 	mount_remove_guard guard;
 	unsigned ended;
-	bool removing=false;
 	int r;
 	if(unlikely(!fo))RET(EINVAL);
+	// the path, and the same once it is guarded
+	if(unlikely(!(path=malloc(2*FILE_PATH_MAX))))RET(ENOMEM);
 again:
-	if(fo->url_view)RET(EROFS);
-	if(file_is_extent_pinned(fo))RET(ETXTBSY);
-	if(unlikely(!(drv=file_driver(fo))))RET(EBADF);
-	if(unlikely(file_mount_flags(fo)&MS_RDONLY))RET(EROFS);
-	if(unlikely(!drv->fs_remove))RET(ENOTSUP);
+	if(fo->url_view){r=EROFS;goto out;}
+	if(file_is_extent_pinned(fo)){r=ETXTBSY;goto out;}
+	if(unlikely(!(drv=file_driver(fo)))){r=EBADF;goto out;}
+	if(unlikely(file_mount_flags(fo)&MS_RDONLY)){r=EROFS;goto out;}
+	if(unlikely(!drv->fs_remove)){r=ENOTSUP;goto out;}
 	ended=filesystem_mount_remove_ended();
-	if((r=filesystem_mount_path_begin())!=0)return r;
+	if(!file_get_path(fo,path,FILE_PATH_MAX)){r=ENAMETOOLONG;goto out;}
+	r=filesystem_mount_path_remove_begin(fo,path,&guard);
+	if(r==EAGAIN){
+		// what was checked may be gone after that
+		if((r=filesystem_mount_remove_wait(ended)))goto out;
+		goto again;
+	}
+	if(r)goto out;
+	// a folder above moved before the guard was there
+	if(!file_get_path(fo,path+FILE_PATH_MAX,FILE_PATH_MAX)||strcmp(path,path+FILE_PATH_MAX)){
+		filesystem_mount_path_remove_end(&guard);
+		goto again;
+	}
 	// removing the folder a filesystem is mounted on would orphan it
 	if(unlikely(fo->fs->mount==fo||fo->alias_of||is_mount_root(fo)||
 		filesystem_has_mount_below(fo)))r=EBUSY;
-	else if((r=file_may_delete(fo->parent,fo)))goto done;
-	else if((r=fo->type==FILE_FOLDER?security_inode_rmdir(fo->parent,fo):
-		security_inode_unlink(fo->parent,fo)))goto done;
-	else if(!file_get_path(fo,path,sizeof(path)))r=ENAMETOOLONG;
-	else removing=(r=filesystem_mount_path_remove_begin(fo,path,&guard))==EAGAIN;
-done:
-	filesystem_mount_path_end();
-	if(removing){
-		// what was checked may be gone after that
-		if((r=filesystem_mount_remove_wait(ended)))return r;
-		removing=false;
-		goto again;
-	}
-	if(r)return r;
-	if((r=file_dir_removing(fo))||(r=dcache_mutation_begin(fo->fs))){
-		filesystem_mount_path_remove_end(&guard);
-		return r;
-	}
+	else if(!(r=file_may_delete(fo->parent,fo)))
+		r=fo->type==FILE_FOLDER?security_inode_rmdir(fo->parent,fo):
+			security_inode_unlink(fo->parent,fo);
+	if(r||(r=file_dir_removing(fo))||(r=dcache_mutation_begin(fo->fs)))goto unguard;
 	r=drv->fs_remove(fo);
 	if(!r)file_dir_removed(fo);
 	dcache_mutation_end(fo->fs);
 	if(r)filesystem_write_failed(fo->fs,r);
+unguard:
 	filesystem_mount_path_remove_end(&guard);
+out:
+	free(path);
 	return r;
 }
 
@@ -310,6 +312,24 @@ static int mount_move_paths(file*fo,file*folder,const char*name,char*paths){
 	return 0;
 }
 
+/*
+ * Guards the move of fo to name in folder for as long as its driver takes;
+ * paths has room for mount_move_paths() twice. EAGAIN: wait and start over.
+ */
+static int mount_move_guard(file*fo,file*folder,const char*name,char*paths,mount_remove_guard*guard){
+	char*now=paths+3*FILE_PATH_MAX;
+	for(;;){
+		int r=mount_move_paths(fo,folder,name,paths);
+		if(r||(r=filesystem_mount_path_move_begin(paths,paths+2*FILE_PATH_MAX,guard)))return r;
+		// a folder above may have moved before the guard was there
+		if(!(r=mount_move_paths(fo,folder,name,now))&&!strcmp(paths,now)&&
+			!strcmp(paths+FILE_PATH_MAX,now+FILE_PATH_MAX)&&
+			!strcmp(paths+2*FILE_PATH_MAX,now+2*FILE_PATH_MAX))return 0;
+		filesystem_mount_path_remove_end(guard);
+		if(r)return r;
+	}
+}
+
 static int mount_move_check(
 	file*fo,file*folder,const char*from,const char*folder_path,
 	const char*to,const char*name,bool exchange,mount_move_plan**plan,bool*removing
@@ -345,8 +365,6 @@ static int mount_move_check(
 	if(!source_valid)return 0;
 	if(fo->type==FILE_FOLDER&&filesystem_mount_path_is_ancestor(from,
 		folder_path))RET(EINVAL);
-	// also one below either name, or of a target that is no longer found
-	if((*removing=filesystem_mount_remove_path_blocked(from)||filesystem_mount_remove_path_blocked(to)))return EAGAIN;
 	return filesystem_mount_move_prepare(folder,name,from,to,exchange,plan);
 }
 
@@ -354,8 +372,9 @@ int file_move(file*fo,file*folder){
 	fs_driver*drv;
 	char*paths=NULL,*from,*folder_path,*base;
 	mount_move_plan*plan=NULL;
+	mount_remove_guard guard;
 	unsigned ended;
-	bool removing=false;
+	bool removing=false,guarded=false;
 	int r;
 	if(unlikely(!fo||!folder))RET(EINVAL);
 	if(unlikely(folder->type!=FILE_FOLDER))RET(ENOTDIR);
@@ -370,9 +389,12 @@ again:
 	if(unlikely(!file_same_mount(fo,folder)))RET(EXDEV);
 	ended=filesystem_mount_remove_ended();
 	if((r=may_move(fo,folder,fo->name)))return r;
-	if((r=filesystem_mount_path_begin())!=0)return r;
-	if(unlikely(!(paths=malloc(3*FILE_PATH_MAX)))){r=ENOMEM;goto done;}
-	if((r=mount_move_paths(fo,folder,fo->name,paths))!=0)goto done;
+	if(unlikely(!(paths=malloc(6*FILE_PATH_MAX))))RET(ENOMEM);
+	if((r=mount_move_guard(fo,folder,fo->name,paths,&guard))!=0){
+		removing=r==EAGAIN;
+		goto done;
+	}
+	guarded=true;
 	from=paths,folder_path=paths+FILE_PATH_MAX,base=paths+2*FILE_PATH_MAX;
 	if((r=mount_move_check(fo,folder,from,folder_path,base,fo->name,
 		false,&plan,&removing))!=0)goto done;
@@ -394,8 +416,9 @@ again:
 	if(r)filesystem_mount_move_cancel(plan);
 	else filesystem_mount_move_commit(plan);
 done:
-	filesystem_mount_path_end();
+	if(guarded)filesystem_mount_path_remove_end(&guard),guarded=false;
 	free(paths),paths=NULL;
+	// waited for with nothing held
 	if(removing&&!(r=filesystem_mount_remove_wait(ended))){
 		removing=false;
 		goto again;
@@ -420,8 +443,9 @@ int file_rename_flags(file*fo,file*folder,const char*name,unsigned flags){
 	file*target=NULL;
 	char*paths=NULL,*from,*folder_path,*base;
 	mount_move_plan*plan=NULL;
+	mount_remove_guard guard;
 	bool exchange=flags&FILE_RENAME_EXCHANGE;
-	bool cross,removing=false,changed=false;
+	bool cross,removing=false,changed=false,guarded=false;
 	unsigned ended,tries=0;
 	int r;
 	if(unlikely(!fo||!folder||!name||!name[0]))RET(EINVAL);
@@ -439,7 +463,13 @@ again:
 	if(unlikely(fo->alias_of||is_mount_root(fo)||!fo->parent||fo->parent->fs!=fo->fs))RET(EBUSY);
 	if(unlikely(!file_same_mount(fo,folder)))RET(EXDEV);
 	ended=filesystem_mount_remove_ended();
-	if((r=filesystem_mount_path_begin())!=0)return r;
+	if(unlikely(!(paths=malloc(6*FILE_PATH_MAX))))RET(ENOMEM);
+	if((r=mount_move_guard(fo,folder,name,paths,&guard))!=0){
+		removing=r==EAGAIN;
+		goto done;
+	}
+	guarded=true;
+	from=paths,folder_path=paths+FILE_PATH_MAX,base=paths+2*FILE_PATH_MAX;
 	r=dcache_open_name(folder,&target,name,FILE_PATH);
 	if(r&&(r!=ENOENT||exchange))goto done;
 	if(target){
@@ -463,9 +493,6 @@ again:
 	if(cross&&fo->type==FILE_FOLDER&&(r=file_permission(fo,PERM_WRITE)))goto done;
 	if(rename_target_test_hook)
 		rename_target_test_hook(rename_target_test_context);
-	if(unlikely(!(paths=malloc(3*FILE_PATH_MAX)))){r=ENOMEM;goto done;}
-	if((r=mount_move_paths(fo,folder,name,paths))!=0)goto done;
-	from=paths,folder_path=paths+FILE_PATH_MAX,base=paths+2*FILE_PATH_MAX;
 	if(exchange&&target->type==FILE_FOLDER&&filesystem_mount_path_is_ancestor(base,from)){r=EINVAL;goto done;}
 	if((r=mount_move_check(fo,folder,from,folder_path,base,name,exchange,&plan,&removing))!=0)goto done;
 	if((r=namespace_add_begin(folder))){filesystem_mount_move_cancel(plan);goto done;}
@@ -485,7 +512,7 @@ again:
 	if(r)filesystem_mount_move_cancel(plan);
 	else filesystem_mount_move_commit(plan);
 done:
-	filesystem_mount_path_end();
+	if(guarded)filesystem_mount_path_remove_end(&guard),guarded=false;
 	if(target)file_unref(target),target=NULL;
 	free(paths),paths=NULL;
 	if(removing&&(r=filesystem_mount_remove_wait(ended)))return r;
