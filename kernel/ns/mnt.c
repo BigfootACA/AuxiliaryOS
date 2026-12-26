@@ -46,24 +46,25 @@ static int mnt_create(ns_common*parent,ns_common**out){
 	int r;
 	if(!ns)RET(ENOMEM);
 	mnt_track_initial();
-	if((r=filesystem_mount_path_begin())!=0){
+	struct mount_remove_guard*copying;
+	if((r=filesystem_mount_clone_begin(src,&copying))!=0){
 		free(ns);
 		return r;
 	}
 	if((r=filesystem_mount_namespace_clone(src,ns))!=0){
-		filesystem_mount_path_end();
+		filesystem_mount_clone_end(copying);
 		free(ns);
 		return r;
 	}
 	file*root=src->root?src->root:filesystem_get_root();
 	if(root&&!(ns->root=file_mount_namespace_rebind(root,ns))){
 		filesystem_mount_namespace_release(ns);
-		filesystem_mount_path_end();
+		filesystem_mount_clone_end(copying);
 		free(ns);
 		return ENOENT;
 	}
 	mnt_track(ns);
-	filesystem_mount_path_end();
+	filesystem_mount_clone_end(copying);
 	*out=&ns->ns;
 	return 0;
 }

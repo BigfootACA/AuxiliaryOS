@@ -1341,6 +1341,60 @@ int filesystem_mount_path_pin(const char*path,const char*other,bool refuse,mount
 	return r;
 }
 
+/*
+ * Whether a move under way would leave a copy of from with old paths: one which
+ * shows there and has a mount of from at or below it. None can be added under a
+ * move, so what has none needs no waiting for.
+ */
+static bool mount_clone_misses_locked(mnt_namespace*from){
+	const mount_remove_guard copy={.ns=from,.kind=MOUNT_GUARD_PIN};
+	list*l;
+	for(const mount_remove_guard*move=mount_remove_guards;move;move=move->next){
+		if(move->kind!=MOUNT_GUARD_MOVE||!mount_identity_overlaps_locked(move,&copy))continue;
+		if((l=list_first(from->mounts)))do{
+			container_val(entry,l,mount_entry,list);
+			if(mount_path_contains(move->path,entry->path)||
+				mount_path_contains(move->other,entry->path))return true;
+		}while((l=list_next(l)));
+	}
+	return false;
+}
+
+/*
+ * A copy of from is in no rename's list of namespaces until it is tracked, so
+ * it waits for the moves it would miss, with nothing held or pinned. Then a
+ * pin of everything keeps new ones out for the copy, which waits for nobody.
+ */
+int filesystem_mount_clone_begin(mnt_namespace*from,mount_remove_guard**out){
+	int r;
+	mount_remove_guard*guard=zalloc(sizeof(*guard));
+	if(unlikely(!guard))RET(ENOMEM);
+	*guard=(mount_remove_guard){.owner=task_current(),.path="/",.kind=MOUNT_GUARD_PIN,.ns=from};
+	ns_get(&from->ns);
+	while(!(r=filesystem_mount_path_begin())){
+		spinlock_lock(&mount_lock);
+		const unsigned ended=mount_remove_count;
+		const bool wait=mount_clone_misses_locked(from);
+		if(!wait)guard->next=mount_remove_guards,mount_remove_guards=guard;
+		spinlock_unlock(&mount_lock);
+		if(!wait){
+			*out=guard;
+			return 0;
+		}
+		filesystem_mount_path_end();
+		if((r=filesystem_mount_remove_wait(ended)))break;
+	}
+	ns_put(&from->ns);
+	free(guard);
+	return r;
+}
+
+void filesystem_mount_clone_end(mount_remove_guard*guard){
+	filesystem_mount_path_end();
+	filesystem_mount_path_remove_end(guard);
+	free(guard);
+}
+
 int filesystem_mount_path_remove_begin(
 	file*fo,const char*path,mount_remove_guard*guard
 ){

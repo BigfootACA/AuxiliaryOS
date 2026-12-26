@@ -247,7 +247,8 @@ static int own_changes(void){
 	if(rename(SAME "/a",SAME "/c"))return 3;
 	if(rename(SAME "/c",SAME "/a"))return 4;
 	if(rmdir(SAME "/a/sub"))return 5;
-	return rmdir(SAME "/a")?6:0;
+	if(rmdir(SAME "/a"))return 6;
+	return unshare(CLONE_NEWNS)?7:0;
 }
 
 static int own_walks(void){
@@ -351,6 +352,79 @@ static void shared_case(bool nested){
 	close(p.entered);close(p.never);
 }
 
+/* Unshares once told to, and then finds its copy where the rename left it. */
+static pid_t cloner(const int go[2],int done){
+	const pid_t child=fork();
+	char byte;
+	if(child)return child;
+	if(read(go[0],&byte,1)!=1)_exit(100);
+	if(unshare(CLONE_NEWNS))_exit(errno);
+	if(write(done,"u",1)!=1)_exit(101);
+	_exit(umount(SAME "/d2/inner")?150+errno:0);
+}
+
+/* Whether no unshare has returned half a second from now. */
+static bool none_copied(int done){
+	struct pollfd copied={.fd=done,.events=POLLIN};
+	return !poll(&copied,1,500);
+}
+
+/* Changes of names which need no mount: no unshare is to stand in their way. */
+static bool local_changes(void){
+	const pid_t child=fork();
+	if(!child){
+		if(!touch(LOCAL "/one")||rename(LOCAL "/one",LOCAL "/two"))_exit(1);
+		if(mkdir(LOCAL "/folder",0755)||rmdir(LOCAL "/folder"))_exit(2);
+		_exit(unlink(LOCAL "/two")?3:0);
+	}
+	return ends(child,NULL);
+}
+
+/* A rename with no mount below it leaves a copy nothing to miss. */
+static void plain_clone_case(void){
+	peer p;
+	char byte;
+	if(!peer_start_at(&p,true,SAME)){check(false,"mount a server which holds a rename");return;}
+	const pid_t child=fork();
+	if(!child)_exit(rename(SAME "/dir",SAME "/d2")?errno:0);
+	check(child>0&&read(p.entered,&byte,1)==1,"the server has the rename");
+	const pid_t copy=fork();
+	if(!copy)_exit(unshare(CLONE_NEWNS)?errno:0);
+	check(ends(copy,NULL),"unsharing does not wait for a rename with nothing mounted below");
+	check(write(p.never,"g",1)==1&&ends(child,NULL),"the rename goes through");
+	check(!umount(SAME),"unmount it");
+	(void)ends(p.pid,NULL);
+	close(p.entered);close(p.never);
+}
+
+/* A namespace copied during a rename would keep the old paths, so the copy waits. */
+static void clone_case(void){
+	peer p;
+	char byte;
+	int status=0,go[2],done[2];
+	if(!peer_start_at(&p,true,SAME)){check(false,"mount a server which holds a rename");return;}
+	check(!mount("tmpfs",SAME "/dir/inner","tmpfs",0,"size=64k"),"a mount below the folder");
+	const pid_t child=fork();
+	if(!child)_exit(rename(SAME "/dir",SAME "/d2")?errno:0);
+	check(child>0&&read(p.entered,&byte,1)==1,"the server has the rename");
+	if(pipe(go)||pipe(done)){check(false,"two pipes");return;}
+	const pid_t killed=cloner(go,done[1]);
+	check(write(go[1],"g",1)==1&&none_copied(done[0]),"unsharing waits for the rename");
+	check(local_changes(),"renames and removals elsewhere go on while it does");
+	if(killed>0)(void)kill(killed,SIGKILL);
+	(void)ends(killed,&status);
+	check(WIFSIGNALED(status)&&WTERMSIG(status)==SIGKILL,"and can be killed while it does");
+	const pid_t copy=cloner(go,done[1]);
+	check(write(go[1],"g",1)==1&&none_copied(done[0]),"another waits as well");
+	check(write(p.never,"g",1)==1&&ends(child,NULL),"the rename goes through");
+	check(ends(copy,NULL),"and the copy has the mount at its new path");
+	close(go[0]);close(go[1]);close(done[0]);close(done[1]);
+	check(!umount(SAME "/d2/inner"),"unmount below");
+	check(!umount(SAME),"unmount it");
+	(void)ends(p.pid,NULL);
+	close(p.entered);close(p.never);
+}
+
 /* Several processors rename on two file systems and devtmpfs, while another mounts. */
 static void stress_case(void){
 	static const char*const dirs[]={LOCAL,BACK,"/dev/mount-lock"};
@@ -393,6 +467,8 @@ void test_mount_lock(void){
 	shared_case(true);
 	unrelated_case(false);
 	unrelated_case(true);
+	clone_case();
+	plain_clone_case();
 	(void)umount(LOCAL);(void)umount(BACK);
 	rmdir(SAME);rmdir(MNT);rmdir(BACK);rmdir(LOCAL);rmdir(SPARE);rmdir(ROOT);
 }
