@@ -4133,6 +4133,45 @@ static void test_visibility_rollback(void){
 		"restoration shows the client before its titlebar and clears minimized state");
 }
 
+/* An application that put itself away and shows itself again is no longer minimized, frame or none. */
+static void test_show_ends_minimized(void){
+	static wm_state state;
+	static wm_action_mock mock;
+	uint32_t flags=0;
+	wm_frame frame={
+		.alive=true,.visible=false,.minimized=true,
+		.client_id=11,.frame_id=22,.client_birth=1,.frame_birth=2,
+		.client_x=0,.client_y=72,.client_width=400,.client_height=300,
+		.client_border_width=WM_BORDER_WIDTH,.title="Client",
+	};
+	wm_frame*frames[]={&frame};
+	wm_mock_state_init(&state,&mock);
+	state.manager.caps.features|=WINDOW_FEATURE_DESKTOPS;
+	state.bus=-1;
+	state.running=true;
+	state.output_width=800;state.output_height=600;
+	mock.windows_valid=true;
+	/* Too small for a frame. */
+	mock.client=(gui_window_manager_window){
+		.id=11,.birth=1,.desktop_id=1,.y=72,.width=1,.height=1,.opacity=UINT8_MAX,
+		.format=WINDOW_FORMAT_ARGB8888,.flags=WINDOW_STATE_VISIBLE,.title="Client",
+	};
+	check(wm_dispatch_frame_request(&state,WM_FRAME_REQUEST_MINIMIZE,11)==0&&
+		wm_list_window(&state,&mock.client,false,&flags)&&(flags&WM_WINDOW_FLAG_MINIMIZED),
+		"a window without a frame is minimized");
+	check(wm_test_show_window(&state,11)==0&&
+		wm_list_window(&state,&mock.client,false,&flags)&&!(flags&WM_WINDOW_FLAG_MINIMIZED),
+		"it is not once its application shows it");
+	state.frames=frames;state.frame_count=1;
+	mock.client.width=400,mock.client.height=300,mock.client.border_width=WM_BORDER_WIDTH;
+	mock.frame=(gui_window_manager_window){
+		.id=22,.birth=2,.desktop_id=1,.y=32,.width=404,.height=WM_TITLEBAR_HEIGHT,
+		.opacity=UINT8_MAX-1U,.format=WINDOW_FORMAT_ARGB8888,.title="Window Frame",
+	};
+	check(wm_test_show_window(&state,11)==0&&frame.visible&&!frame.minimized,
+		"nor is one with a frame");
+}
+
 static void test_frame_request_dispatch(void){
 	static wm_state state;
 	static wm_action_mock mock;
@@ -9138,6 +9177,7 @@ int main(int argc,char**argv){
 	test_font_lifecycle();
 	test_cli_dpi();
 	test_visibility_rollback();
+	test_show_ends_minimized();
 	test_frame_request_dispatch();
 	test_frame_request_authorization();
 	test_border_input();

@@ -6332,10 +6332,11 @@ static int wm_show_window(wm_state*state,uint32_t id){
 	if((frame=wm_find_frame(state,id))){
 		/* Raise the pair first, so the window appears over the others rather than rising after it shows. */
 		if(admitted&&wm_restack_frame(state,frame)<0)return -1;
-		if(wm_frame_set_visible(state,frame,true)<0)return -1;
+		if(wm_frame_restore(state,frame)<0)return -1;
 	}else{
 		if(admitted)wm_transition_start_open(state,&window);
 		if(wm_manager_set_visible(state,id,true)<0)return -1;
+		(void)wm_minimized_remove(state,(wm_window_ref){id,window.birth});
 	}
 	/* A new window takes the focus, which the kernel gives only a visible one. */
 	if(!admitted){
