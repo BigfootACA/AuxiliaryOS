@@ -530,6 +530,9 @@ ifeq ($(CONFIG_QCOM_SOC),y)
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-boot-memory-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/pmic-glink-acpi-selftest.c.o
 endif
+ifeq ($(CONFIG_DISPLAY_MSM)$(CONFIG_DISPLAY_ADRENO),yy)
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-graphics-acpi-selftest.c.o
+endif
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-smd-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-smd-binding-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-qrtr-selftest.c.o

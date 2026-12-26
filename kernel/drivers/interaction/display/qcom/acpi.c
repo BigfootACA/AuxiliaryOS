@@ -107,11 +107,27 @@ static uint64_t graphics_register_end(const void*fdt,int node,uint64_t end,bool 
 	return end;
 }
 
-static bool graphics_add_interrupt(aml_bytes*resources,const void*fdt,int node,size_t index){
+static bool graphics_add_interrupt(aml_bytes*resources,const void*fdt,int node,size_t index,uint8_t flags){
 	uint32_t gsi;
 	if(acpi_dt_get_interrupt(fdt,node,index,&gsi,NULL))return false;
-	aml_gen_rd_interrupt(resources,AML_RD_INT_CONSUMER,&gsi,1);
+	aml_gen_rd_interrupt(resources,AML_RD_INT_CONSUMER|flags,&gsi,1);
 	return true;
+}
+
+/*
+ * The line of a gen8 GPU falls again within microseconds, handled or not: as a
+ * level most are missed. A line shared with the GMU stays a level. The host tool
+ * has no GPU driver to ask; the self test holds this against its irq_pulse.
+ */
+static uint8_t graphics_gpu_interrupt_flags(const void*fdt,int gpu,int gmu){
+	static const char*const pulsed[]={
+		"qcom,adreno-44050001","qcom,adreno-gpu-gen8-0-1","qcom,adreno-44050a01","qcom,adreno-gpu-gen8-2-1",
+	};
+	uint32_t line,other;
+	if(acpi_dt_get_interrupt(fdt,gpu,0,&line,NULL))return 0;
+	for(size_t i=0;i<2;i++)if(!acpi_dt_get_interrupt(fdt,gmu,i,&other,NULL)&&other==line)return 0;
+	for(size_t i=0;i<ARRAY_SIZE(pulsed);i++)if(acpi_dt_is_compatible(fdt,gpu,pulsed[i]))return AML_RD_INT_EDGE;
+	return 0;
 }
 
 static void graphics_add_resi(aml_bytes*device,const graphics_resource*entries,size_t count){
@@ -334,7 +350,7 @@ static void graphics_publish(aml_bytes*scope,acpi_dt_context*context,int mdss){
 	aml_bytes_init(&resources);
 	aml_gen_rd_memory32_fixed(&resources,true,(uint32_t)mdss_base,(uint32_t)(mdss_end-mdss_base));
 	entries[count++]=(graphics_resource){"MDP_REGS","DISPLAY"};
-	if(graphics_add_interrupt(&resources,fdt,mdss,0))entries[count++]=(graphics_resource){"VSYNC_INTERRUPT","DISPLAY"};
+	if(graphics_add_interrupt(&resources,fdt,mdss,0,0))entries[count++]=(graphics_resource){"VSYNC_INTERRUPT","DISPLAY"};
 	gpu=graphics_find_node(fdt,GRAPHICS_GPU_COMPATIBLE);
 	gmu=graphics_find_node(fdt,GRAPHICS_GMU_COMPATIBLE);
 	if(gpu>=0&&gmu>=0&&!acpi_dt_get_reg(fdt,gpu,0,&gpu_base,NULL)){
@@ -345,8 +361,9 @@ static void graphics_publish(aml_bytes*scope,acpi_dt_context*context,int mdss){
 		if(smmu>=0&&!acpi_dt_get_reg(fdt,smmu,0,&smmu_base,NULL)&&smmu_base>gpu_base&&gpu_end>smmu_base)gpu_end=smmu_base;
 		aml_gen_rd_memory32_fixed(&resources,true,(uint32_t)gpu_base,(uint32_t)(gpu_end-gpu_base));
 		entries[count++]=(graphics_resource){"GFX_REGS","GRAPHICS"};
-		if(graphics_add_interrupt(&resources,fdt,gpu,0))entries[count++]=(graphics_resource){"GFX_INTERRUPT","GRAPHICS"};
-		if(graphics_add_interrupt(&resources,fdt,gmu,0))entries[count++]=(graphics_resource){"GMU_TO_HOST_INTERRUPT","GRAPHICS"};
+		if(graphics_add_interrupt(&resources,fdt,gpu,0,graphics_gpu_interrupt_flags(fdt,gpu,gmu)))
+			entries[count++]=(graphics_resource){"GFX_INTERRUPT","GRAPHICS"};
+		if(graphics_add_interrupt(&resources,fdt,gmu,0,0))entries[count++]=(graphics_resource){"GMU_TO_HOST_INTERRUPT","GRAPHICS"};
 		if((pdc=graphics_find_gpu_pdc(fdt))>=0){
 			aml_gen_rd_memory32_fixed(&resources,true,graphics_gpu_pdc[pdc].base,graphics_gpu_pdc[pdc].size);
 			entries[count++]=(graphics_resource){"GPU_PDC_REGS","GRAPHICS"};
@@ -356,7 +373,7 @@ static void graphics_publish(aml_bytes*scope,acpi_dt_context*context,int mdss){
 	if(iris>=0&&!acpi_dt_get_reg(fdt,iris,0,&iris_base,&iris_size)){
 		aml_gen_rd_memory32_fixed(&resources,true,(uint32_t)iris_base,(uint32_t)iris_size);
 		entries[count++]=(graphics_resource){"VIDEO_REGS","VIDEO"};
-		if(graphics_add_interrupt(&resources,fdt,iris,0))entries[count++]=(graphics_resource){"VIDEO_INTERRUPT","VIDEO"};
+		if(graphics_add_interrupt(&resources,fdt,iris,0,0))entries[count++]=(graphics_resource){"VIDEO_INTERRUPT","VIDEO"};
 	}
 	/* Keep the existing resource indices. Bind the XML to the same final
 	 * entry in _CRS and RESI only when its controller was published. */
