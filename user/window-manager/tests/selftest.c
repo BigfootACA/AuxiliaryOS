@@ -5764,6 +5764,55 @@ static void test_tablet_eink(void){
 	gui_window_client_close(&state.manager);
 }
 
+/* A side that is gone by the time it has its place is no split, whatever its frame still says. */
+static void test_tablet_split_hidden(void){
+	static wm_action_mock mock;
+	static wm_state state;
+	wm_frame*frames[2];
+	wm_mock_state_init(&state,&mock);
+	if((state.bus=ipcbus_create())<0)abort();
+	state.running=true;
+	state.output_width=1200;
+	state.output_height=800;
+	state.manager.manager_claimed=true;
+	shell_prefs_init(&state.prefs);
+	state.prefs.mode=SHELL_PREFS_MODE_TABLET;
+	wm_state_apply_layout(&state);
+	wm_test_window_fixture=true;
+	wm_test_window_count=2;
+	for(uint32_t index=0;index<2U;index++)
+		wm_test_windows[index]=(gui_window_manager_window){
+			.id=11U+index,.birth=1,.index=index,.flags=WINDOW_STATE_VISIBLE,.desktop_id=1,
+			.x=100,.y=200,.width=900,.height=600,.border_width=WM_BORDER_WIDTH,.title="app",
+		};
+	for(uint32_t hidden=0;hidden<2U;hidden++){
+		frames[0]=tablet_test_frame(11,21);
+		frames[1]=tablet_test_frame(12,22);
+		state.frames=frames;
+		state.frame_count=state.frame_capacity=2;
+		wm_test_windows[hidden].flags=0;
+		errno=0;
+		check(wm_tablet_split_begin(&state,11,12,5000)<0&&errno==EBUSY&&
+			!state.tablet_split.active,"no split is made with a side that is not seen");
+		check(!state.frame_count&&!wm_tablet_window_framed(&state,11)&&
+			!wm_tablet_window_framed(&state,12),"and neither window keeps a frame of it");
+		wm_test_windows[hidden].flags=WINDOW_STATE_VISIBLE;
+	}
+	frames[0]=tablet_test_frame(11,21);
+	frames[1]=tablet_test_frame(12,22);
+	state.frames=frames;
+	state.frame_count=state.frame_capacity=2;
+	check(wm_tablet_split_begin(&state,11,12,5000)==0&&state.tablet_split.active,
+		"it is made once both are seen");
+	wm_test_window_fixture=false;
+	wm_test_window_count=0;
+	free(frames[0]);
+	free(frames[1]);
+	wm_configuration_test_clear(&state);
+	ipcbus_destroy(state.bus);
+	gui_window_client_close(&state.manager);
+}
+
 /* Only a side of the split and a floating window have a frame, and lose it when that ends. */
 static void test_tablet_split_frames(void){
 	static wm_action_mock mock;
@@ -5819,6 +5868,7 @@ int window_manager_tablet_split_selftest_main(int argc,char**argv){
 	test_tablet_frameless();
 	test_tablet_frame_order();
 	test_tablet_eink();
+	test_tablet_split_hidden();
 	test_tablet_split_frames();
 	test_fold_notifications();
 	test_fold_dock();

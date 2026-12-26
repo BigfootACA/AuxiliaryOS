@@ -146,6 +146,19 @@ static void wm_tablet_frame_undo(wm_state*state,uint32_t client_id){
 	errno=saved;
 }
 
+/* What a frame says of its window can be older than the window's last word. */
+static bool wm_tablet_split_seen(wm_state*state){
+	const uint32_t ids[]={state->tablet_split.left_id,state->tablet_split.right_id};
+	for(size_t index=0;index<sizeof(ids)/sizeof(ids[0]);index++){
+		gui_window_manager_window window;
+		if(gui_window_client_manager_window(
+			&state->manager,WINDOW_QUERY_BY_ID,0,ids[index],0,&window
+		)<0)return false;
+		if(!(window.flags&WINDOW_STATE_VISIBLE)){errno=EBUSY;return false;}
+	}
+	return true;
+}
+
 int wm_tablet_split_begin(
 	wm_state*state,uint32_t left_id,uint32_t right_id,uint32_t ratio
 ){
@@ -200,7 +213,7 @@ int wm_tablet_split_begin(
 		.ratio=ratio,
 		.active=true,
 	};
-	if(wm_tablet_split_apply(state)<0){
+	if(wm_tablet_split_apply(state)<0||!wm_tablet_split_seen(state)){
 		saved=errno;
 		state->tablet_split=(wm_tablet_split){0};
 		left->normal=left_normal;
