@@ -3129,7 +3129,9 @@ if group_selected driver||group_selected sensor||group_runs_case all-smp1||
 	group_selected efi-configaccess||group_selected display-present||
 	group_selected qcom-bam||group_selected qcom-serial-dt||
 	group_selected efi-block-teardown||group_selected vdisk||
-	group_selected display-handoff;then
+	group_selected display-handoff||group_runs_case efi-block||
+	group_runs_case ktools-sensor-native||
+	group_runs_case sensor-credential-drop;then
 	DRIVER_INITRAMFS="$LOGDIR/driver-initramfs.cpio"
 	if [ "${PREBUILT_TEST_IMAGES:-0}" = 1 ];then
 		DRIVER_INITRAMFS="$BUILD_DIR/driver-initramfs.cpio"
