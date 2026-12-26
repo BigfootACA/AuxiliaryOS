@@ -378,6 +378,8 @@ static int32_t css_rotation(int32_t deci_degrees){
 static int32_t css_size(const css_value*value){
 	if(value->unit==CSS_UNIT_AUTO||value->unit==CSS_UNIT_CONTENT)return LV_SIZE_CONTENT;
 	if(value->unit==CSS_UNIT_PCT)return LV_PCT(value->num);
+	/* Scaling keeps a length at one pixel or more; none stays none. */
+	if(!value->num)return 0;
 	return (int32_t)shell_prefs_px((uint32_t)value->num);
 }
 
@@ -475,10 +477,16 @@ static void css_style_set(lv_style_t*style,css_prop prop,const css_value*value){
 	case CSS_PROP_BORDER_OPA:
 	case CSS_PROP_OUTLINE_OPA:
 	case CSS_PROP_SHADOW_OPA:
-	case CSS_PROP_TEXT_ALIGN:
-	case CSS_PROP_TEXT_DECOR:
-	case CSS_PROP_BORDER_SIDE:
 		set.num=value->num;
+		break;
+	case CSS_PROP_TEXT_ALIGN:
+		set.num=value->align;
+		break;
+	case CSS_PROP_TEXT_DECOR:
+		set.num=value->decor;
+		break;
+	case CSS_PROP_BORDER_SIDE:
+		set.num=value->border_side;
 		break;
 	case CSS_PROP_TRANSFORM_SCALE:
 		set.num=value->num;

@@ -891,8 +891,7 @@ static int css_parse_decor(const char*text,css_value*value){
 		else if(!strcmp(at,"underline"))value->decor|=LV_TEXT_DECOR_UNDERLINE;
 		else if(!strcmp(at,"strikethrough"))value->decor|=LV_TEXT_DECOR_STRIKETHROUGH;
 		else{errno=EINVAL;return -1;}
-		if(!end)break;
-		at=end+1;
+		at=end;
 	}
 	return 0;
 }
@@ -916,8 +915,7 @@ static int css_parse_border_side(const char*text,css_value*value){
 		else if(!strcmp(at,"left"))value->border_side|=LV_BORDER_SIDE_LEFT;
 		else if(!strcmp(at,"right"))value->border_side|=LV_BORDER_SIDE_RIGHT;
 		else{errno=EINVAL;return -1;}
-		if(!end)break;
-		at=end+1;
+		at=end;
 	}
 	return 0;
 }

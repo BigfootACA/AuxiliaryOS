@@ -244,6 +244,36 @@ static void test_descendants_and_cleanup(lv_obj_t*root){
 	aux_css_free(next);
 }
 
+static int32_t style_num(lv_obj_t*obj,lv_style_prop_t prop){
+	return lv_obj_get_style_prop(obj,LV_PART_MAIN,prop).num;
+}
+
+/* A length of none removes what the theme put there, and words reach LVGL as well as numbers. */
+static void test_values(lv_obj_t*root){
+	static const char css[]=
+		".flat{border-width:0;radius:0px;padding-left:0;padding-top:1px;}\n"
+		".words{text-align:right;text-decoration:underline;border-side:top left;}\n";
+	aux_css_sheet*sheet=parse_css(css,"<values.css>");
+	lv_obj_t*flat=lv_obj_create(root),*words=lv_label_create(root);
+	check(sheet!=NULL,"the value sheet parses");
+	if(!sheet)return;
+	(void)aux_css_set_class(flat,"flat");
+	(void)aux_css_set_class(words,"words");
+	check(aux_css_apply(sheet,root)==0,"the value sheet applies");
+	check(style_num(flat,LV_STYLE_BORDER_WIDTH)==0&&style_num(flat,LV_STYLE_RADIUS)==0&&
+		style_num(flat,LV_STYLE_PAD_LEFT)==0,"a length of zero is no length at all");
+	check(style_num(flat,LV_STYLE_PAD_TOP)>=1,"a length of one pixel stays visible");
+	check(style_num(words,LV_STYLE_TEXT_ALIGN)==LV_TEXT_ALIGN_RIGHT,"text-align reaches the text");
+	check(style_num(words,LV_STYLE_TEXT_DECOR)==LV_TEXT_DECOR_UNDERLINE,
+		"text-decoration reaches the text");
+	check(style_num(words,LV_STYLE_BORDER_SIDE)==(LV_BORDER_SIDE_TOP|LV_BORDER_SIDE_LEFT),
+		"border-side reaches the border");
+	aux_css_clear(root);
+	lv_obj_delete(flat);
+	lv_obj_delete(words);
+	aux_css_free(sheet);
+}
+
 /* A theme's rules reach every object, below what the application's own sheet says. */
 static void test_base(lv_obj_t*root){
 	static const char theme[]=
@@ -405,6 +435,7 @@ int main(void){
 	test_states(root);
 	test_style_values(root);
 	test_descendants_and_cleanup(root);
+	test_values(root);
 	test_base(root);
 	test_tree_depth(root);
 	test_many_rules(root);
