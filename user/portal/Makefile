@@ -20,6 +20,7 @@ target-user-portald += $(O)/user/portal/main.c.o $(target-user-portal-core)
 $(O)/user/portald.elf: $(target-user-portald)
 target-user-portal-selftest += $(O)/user/portal/tests/selftest.c.o $(target-user-portal-core)
 target-user-portal-selftest += $(O)/user/portal/tests/auth.c.o
+target-user-portal-selftest += $(O)/user/portal/tests/fuse-store.c.o $(O)/user/libfuse3.so
 target-user-portal-selftest += $(O)/user/gui/tests/window-fake.c.o
 target-user-portal-selftest += $(target-user-notification-ui)
 $(O)/user/portal-selftest.elf: $(target-user-portal-selftest)

@@ -3,13 +3,18 @@
 #include"portal.h"
 #include<errno.h>
 #include<fcntl.h>
+#include<poll.h>
+#include<signal.h>
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
 #include<sys/capability.h>
 #include<sys/mman.h>
+#include<sys/pidfd.h>
 #include<sys/prctl.h>
 #include<sys/random.h>
+#include<sys/syscall.h>
+#include<time.h>
 #include<unistd.h>
 #include<sys/socket.h>
 #include<sys/stat.h>
@@ -80,6 +85,64 @@ static int portal_credential_harden(void){
 	return prctl(PR_SET_NO_NEW_PRIVS,1UL,0UL,0UL,0UL)<0?-1:0;
 }
 
+#define PORTAL_PTRACE_ATTACH 16
+#define PORTAL_PTRACE_DETACH 17
+
+#define PORTAL_PROBE_SIGNAL 1
+#define PORTAL_PROBE_TRACE  2
+#define PORTAL_PROBE_UNSURE 4
+
+/* Run by a process of the user's own: what it can do to its parent. */
+static int portal_credential_probe_parent(void){
+	char path[32];
+	const pid_t parent=getppid();
+	int memory,can=0;
+	if(!kill(parent,0))can|=PORTAL_PROBE_SIGNAL;
+	else if(errno!=EPERM)return PORTAL_PROBE_UNSURE;
+	/* The C library's syscall() gives the kernel's own result, not errno. */
+	const long traced=syscall(SYS_ptrace,PORTAL_PTRACE_ATTACH,parent,0,0,0,0);
+	if(!traced){
+		(void)waitpid(parent,NULL,0);
+		(void)syscall(SYS_ptrace,PORTAL_PTRACE_DETACH,parent,0,0,0,0);
+		return can|PORTAL_PROBE_TRACE;
+	}
+	if(traced!=-EPERM)return PORTAL_PROBE_UNSURE;
+	snprintf(path,sizeof(path),"/proc/%d/mem",(int)parent);
+	if((memory=open(path,O_RDWR|O_CLOEXEC))>=0){
+		close(memory);
+		return can|PORTAL_PROBE_TRACE;
+	}
+	return errno==EACCES||errno==EPERM?can:PORTAL_PROBE_UNSURE;
+}
+
+/*
+ * How long one request's child may take. The portal serves one at a time, so it
+ * is also how long the others may be kept behind a child which was starved or
+ * is stuck in a file system.
+ */
+#define PORTAL_CREDENTIAL_TIMEOUT_MS 30000
+/* How long a killed child is given to go before it is reaped later. */
+#define PORTAL_CREDENTIAL_KILL_MS 1000
+
+static int portal_credential_timeout_ms=PORTAL_CREDENTIAL_TIMEOUT_MS;
+static pid_t portal_credential_lost;
+
+static uint64_t portal_credential_now(void){
+	struct timespec now={0};
+	(void)clock_gettime(CLOCK_MONOTONIC,&now);
+	return (uint64_t)now.tv_sec*1000U+(uint64_t)now.tv_nsec/1000000U;
+}
+
+static bool portal_credential_wait(int fd,uint64_t deadline){
+	struct pollfd poller={.fd=fd,.events=POLLIN};
+	for(;;){
+		const uint64_t now=portal_credential_now();
+		const int r=poll(&poller,1,now<deadline?(int)(deadline-now):0);
+		if(r>0)return true;
+		if(!r||errno!=EINTR)return false;
+	}
+}
+
 /* Credential changes zero revoked IPCBUS pool mappings. Every pool pointer
  * passed to a child action must be copied into private memory before this fork. */
 static int portal_credential_run_stage(
@@ -92,12 +155,13 @@ static int portal_credential_run_stage(
 	struct msghdr message={.msg_iov=&vector,.msg_iovlen=1,
 		.msg_control=control.bytes,.msg_controllen=sizeof(control.bytes)};
 	struct cmsghdr*header;
-	int pair[2],file=-1,received=-1,status;
+	int pair[2],file=-1,received=-1,status,pidfd,failed=0;
 	pid_t child;
-	ssize_t length;
+	ssize_t length=-1;
 	uint32_t action_stage=0;
 	if(!credential||!action){errno=EINVAL;return -1;}
 	if(stage)*stage=0;
+	if(portal_credential_lost>0&&waitpid(portal_credential_lost,NULL,WNOHANG))portal_credential_lost=0;
 	if(socketpair(AF_UNIX,SOCK_SEQPACKET|SOCK_CLOEXEC,0,pair)<0)return -1;
 	child=fork();
 	if(child<0){int saved=errno;close(pair[0]);close(pair[1]);errno=saved;return -1;}
@@ -131,8 +195,14 @@ static int portal_credential_run_stage(
 	}
 	close(pair[1]);
 	memset(&control,0,sizeof(control));
-	do length=recvmsg(pair[0],&message,MSG_CMSG_CLOEXEC);
-	while(length<0&&errno==EINTR);
+	const uint64_t deadline=portal_credential_now()+(uint64_t)portal_credential_timeout_ms;
+	if((pidfd=pidfd_open(child,0))<0)failed=errno;
+	else if(portal_credential_wait(pair[0],deadline)){
+		do length=recvmsg(pair[0],&message,MSG_CMSG_CLOEXEC|MSG_DONTWAIT);
+		while(length<0&&errno==EINTR);
+	}
+	/* Its end too: one which answered may still be held up closing the file. */
+	if(!failed&&!portal_credential_wait(pidfd,deadline))failed=ETIMEDOUT;
 	if(length==(ssize_t)sizeof(reply)&&!(message.msg_flags&MSG_CTRUNC)){
 		if(stage)*stage=reply.stage;
 		header=CMSG_FIRSTHDR(&message);
@@ -141,8 +211,24 @@ static int portal_credential_run_stage(
 			memcpy(&received,CMSG_DATA(header),sizeof(received));
 	}
 	close(pair[0]);
+	if(failed){
+		(void)kill(child,SIGKILL);
+		if(pidfd>=0&&!portal_credential_wait(pidfd,portal_credential_now()+PORTAL_CREDENTIAL_KILL_MS)){
+			portal_credential_lost=child;
+			close(pidfd);
+			if(received>=0)close(received);
+			errno=failed;
+			return -1;
+		}
+	}
+	if(pidfd>=0)close(pidfd);
 	while(waitpid(child,&status,0)<0)if(errno!=EINTR){
 		int saved=errno;if(received>=0)close(received);errno=saved;return -1;
+	}
+	if(failed){
+		if(received>=0)close(received);
+		errno=failed;
+		return -1;
 	}
 	if(length!=(ssize_t)sizeof(reply)||!WIFEXITED(status)||WEXITSTATUS(status)||
 		(expect_fd&&reply.error==0&&received<0)){
@@ -166,9 +252,22 @@ static int portal_credential_capture_state(
 	portal_credential_test_caps*state=opaque;
 	struct __user_cap_header_struct header={_LINUX_CAPABILITY_VERSION_3,0};
 	struct __user_cap_data_struct caps[2]={{0}};
-	int no_new_privs;
-	(void)credential;
+	int no_new_privs,status;
+	pid_t probe;
 	(void)stage;
+	/* Asked by one who is the user through and through. */
+	if((probe=fork())<0)return -1;
+	if(!probe){
+		if(setresuid(credential->uid,credential->uid,credential->uid)<0)_exit(2);
+		_exit(portal_credential_probe_parent());
+	}
+	while(waitpid(probe,&status,0)<0)if(errno!=EINTR)return -1;
+	if(!WIFEXITED(status)||WEXITSTATUS(status)>=PORTAL_PROBE_UNSURE){errno=EIO;return -1;}
+	state->user_may_signal=WEXITSTATUS(status)&PORTAL_PROBE_SIGNAL;
+	state->user_may_trace=WEXITSTATUS(status)&PORTAL_PROBE_TRACE;
+	const int dumpable=prctl(PR_GET_DUMPABLE,0UL,0UL,0UL,0UL);
+	if(dumpable<0)return -1;
+	state->dumpable=dumpable!=0;
 	if(capget(&header,caps)<0)return -1;
 	if((no_new_privs=prctl(PR_GET_NO_NEW_PRIVS,0UL,0UL,0UL,0UL))<0)return -1;
 	for(unsigned i=0;i<2;i++){
@@ -196,6 +295,24 @@ int portal_credential_test_state(const portal_user_credential*credential,
 		portal_credential_capture_state,shared,NULL,false);
 	if(!r)memcpy(state,shared,sizeof(*shared));
 	munmap(shared,sizeof(*shared));
+	return r;
+}
+
+static int portal_credential_stall(
+	const portal_user_credential*credential,void*opaque,uint32_t*stage
+){
+	(void)credential;
+	(void)opaque;
+	(void)stage;
+	return raise(SIGSTOP);
+}
+
+int portal_credential_test_stall(const portal_user_credential*credential,int timeout_ms){
+	portal_credential_timeout_ms=timeout_ms;
+	const int r=portal_credential_run_stage(credential,portal_credential_stall,NULL,NULL,false);
+	const int saved=errno;
+	portal_credential_timeout_ms=PORTAL_CREDENTIAL_TIMEOUT_MS;
+	errno=saved;
 	return r;
 }
 

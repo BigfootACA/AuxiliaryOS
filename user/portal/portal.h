@@ -159,10 +159,17 @@ extern void portal_credential_save_test_fsync_dir(bool failed);
 typedef struct portal_credential_test_caps{
 	uint32_t effective[2],permitted[2],inheritable[2];
 	bool no_new_privs;
+	/*
+	 * What a process of the user's own may do to the child: signal it, which
+	 * the time limit bounds, but neither trace it nor open its memory.
+	 */
+	bool user_may_signal,user_may_trace,dumpable;
 }portal_credential_test_caps;
 /* Test-only: report the hardened child's capability state. */
 extern int portal_credential_test_state(const portal_user_credential*credential,
 	portal_credential_test_caps*state);
+/* Test-only: a child which stops for good, waited for that long. */
+extern int portal_credential_test_stall(const portal_user_credential*credential,int timeout_ms);
 /* Under the directories that hold the user's files, and without "." or "..". */
 extern bool portal_path_allowed(const char*path,size_t length);
 #define PORTAL_PATH_LABEL_MAX 2048U

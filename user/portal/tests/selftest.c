@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include<tests/wait.h>
 #include"../portal.h"
+#include"fuse-store.h"
 #include"../../gui/tests/window-fake.h"
 #include"../../notification/notification-private.h"
 #include<portal-permission.h>
@@ -16,6 +17,8 @@
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
+#include<sys/mount.h>
+#include<sys/pidfd.h>
 #include<sys/resource.h>
 #include<sys/socket.h>
 #include<sys/stat.h>
@@ -1613,6 +1616,84 @@ static void credential_child_state(void){
 	r=portal_credential_test_state(&denied_credential,&state);
 	check(r==0&&credential_caps_empty(&state)&&state.no_new_privs,
 		"credential child drops non-root capabilities and sets no_new_privs");
+	/* It is wholly the user, as files and the user's own file systems ask. */
+	check(r==0&&state.user_may_signal,"the user may signal the child which works for it");
+	check(r==0&&!state.user_may_trace&&!state.dumpable,
+		"but can neither trace it nor open its memory, as it is not dumpable");
+}
+
+/* In a process of its own, which an unbounded wait cannot take the rest of the test with. */
+static void credential_child_stall(void){
+	int status=-1;
+	pid_t child=fork();
+	if(!child){
+		portal_credential_test_caps state;
+		if(portal_credential_test_stall(&denied_credential,200)>=0||errno!=ETIMEDOUT)_exit(1);
+		/* Killed and reaped: nothing of it is left, and the next one is served. */
+		if(waitpid(-1,NULL,WNOHANG)!=-1||errno!=ECHILD)_exit(2);
+		_exit(portal_credential_test_state(&denied_credential,&state)?3:0);
+	}
+	/* The guard only ends a wait which has no end of its own. */
+	struct pollfd ended={.fd=child>0?pidfd_open(child,0):-1,.events=POLLIN};
+	if(ended.fd>=0&&poll(&ended,1,20000)!=1)(void)kill(child,SIGKILL);
+	while(child>0&&waitpid(child,&status,0)<0&&errno==EINTR){}
+	if(ended.fd>=0)close(ended.fd);
+	check(ended.fd>=0&&WIFEXITED(status)&&!WEXITSTATUS(status),
+		"a credential child which never answers is given up, and the next is served");
+}
+
+/* Whether fd reads as that text to the user, whom alone the user's own mount answers. */
+static bool user_reads(int fd,const char*expected){
+	char text[8]={0};
+	int status=0;
+	const pid_t reader=fd>=0?fork():-1;
+	if(!reader){
+		if(setresgid(denied_credential.gid,denied_credential.gid,denied_credential.gid)||
+			setresuid(denied_credential.uid,denied_credential.uid,denied_credential.uid))_exit(2);
+		_exit(read(fd,text,sizeof(text))==(ssize_t)strlen(expected)&&!strcmp(text,expected)?0:1);
+	}
+	while(reader>0&&waitpid(reader,&status,0)<0&&errno==EINTR){}
+	return reader>0&&WIFEXITED(status)&&!WEXITSTATUS(status);
+}
+
+/*
+ * A file system of the user's own, which only a process whose ids are all the
+ * user's may reach. The server is root with the user as its real id, so the
+ * mount is the user's.
+ */
+static void credential_user_fuse(void){
+	static const char target[]="/tmp/portal-fuse";
+	char answer=0;
+	int pipes[2],fd,status=0;
+	bool committed=false;
+	pid_t server;
+	mkdir(target,0755);
+	if(pipe(pipes)){check(false,"prepare a file system of the user's own");return;}
+	if(!(server=fork())){
+		close(pipes[0]);
+		if(setresgid(denied_credential.gid,0,0)||setresuid(denied_credential.uid,0,0))_exit(2);
+		_exit(portal_test_fuse_serve(target,pipes[1]));
+	}
+	close(pipes[1]);
+	const bool mounted=server>0&&read(pipes[0],&answer,1)==1;
+	close(pipes[0]);
+	check(mounted,"mount a file system of the user's own");
+	if(mounted){
+		fd=portal_credential_open(&denied_credential,"/tmp/portal-fuse/doc",O_RDONLY,0);
+		check(user_reads(fd,"fuse"),"a file on the user's own FUSE mount is opened for the user");
+		if(fd>=0)close(fd);
+		check(!portal_credential_save_path(&denied_credential,"/tmp/portal-fuse/saved","kept",4,&committed)&&
+			committed,"and one is saved there");
+		fd=portal_credential_open(&denied_credential,"/tmp/portal-fuse/saved",O_RDONLY,0);
+		check(user_reads(fd,"kept"),"with what was written");
+		if(fd>=0)close(fd);
+		check(!umount(target),"unmount the user's file system");
+	}
+	if(server>0){
+		if(!mounted)(void)kill(server,SIGKILL);
+		while(waitpid(server,&status,0)<0&&errno==EINTR){}
+	}
+	rmdir(target);
 }
 
 typedef struct uri_wait_result{
@@ -2781,7 +2862,7 @@ int main(void){
 	service.ops=&window_fake_ops;service.ops_opaque=&display;
 	if(portal_open(&service,PORTAL_PATH)<0){perror("portal open");return 1;}
 	permission_property();
-	operator_access();protocol();requester_exit();injected_input();ui();credential_child_state();file_chooser();storage();secret_storage();notification();
+	operator_access();protocol();requester_exit();injected_input();ui();credential_child_state();credential_child_stall();credential_user_fuse();file_chooser();storage();secret_storage();notification();
 	system_notices();
 	portal_close(&service);window_fake_fini(&display);
 	printf("portal selftest: %u checks, %u failures\n",checks,failures);
