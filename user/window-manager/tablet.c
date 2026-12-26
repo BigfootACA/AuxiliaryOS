@@ -471,6 +471,16 @@ static void wm_tablet_refocus(wm_state*state,uint32_t id){
 	errno=saved;
 }
 
+uint32_t wm_tablet_layouts(wm_state*state){
+	gui_tablet_split_layout layout;
+	uint32_t layouts=0;
+	if(state->form_policy.split&&wm_tablet_split_panes(
+		state,WM_TABLET_SPLIT_RATIO_DEFAULT,WM_BORDER_WIDTH,WM_BORDER_WIDTH,&layout
+	)==0)layouts|=WM_SCENE_LAYOUT_SPLIT;
+	if(state->form_policy.floating)layouts|=WM_SCENE_LAYOUT_FLOAT;
+	return layouts;
+}
+
 int wm_tablet_split_open(
 	wm_state*state,uint32_t left_id,uint32_t right_id,uint32_t source_id,uint32_t ratio
 ){

@@ -936,6 +936,8 @@ extern int wm_reveal_window(wm_state*state,uint32_t id,uint32_t capability,wm_re
 extern void wm_reveal_undo(wm_state*state,const wm_reveal*before);
 /* Whether windows fill the screen unframed, unless they are given a side of it or float. */
 extern bool wm_tablet_unframed(const wm_state*state);
+/* The WM_SCENE_LAYOUT_* bits of what wm_tablet_split_open() and wm_tablet_float_open() have the policy and room for. */
+extern uint32_t wm_tablet_layouts(wm_state*state);
 /* These two show the windows first where a tablet has them put away; the split gives source_id the focus. */
 extern int wm_tablet_split_open(
 	wm_state*state,uint32_t left_id,uint32_t right_id,uint32_t source_id,uint32_t ratio

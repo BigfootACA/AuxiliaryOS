@@ -13,6 +13,7 @@ typedef struct wm_scene_task{
 	uint32_t id;
 	int32_t x,y;
 	uint32_t width,height;
+	uint32_t layouts;
 	wm_frame_snap snap;
 	bool active,visible,stopped,minimized,maximized,resizable;
 	char title[WINDOW_TITLE_MAX];
@@ -21,7 +22,7 @@ typedef struct wm_scene_task{
 
 struct wm_scene{
 	uint32_t desktop,top,width,height;
-	bool mobile,locked,lock_pending,truncated;
+	bool mobile,unframed,locked,lock_pending,truncated;
 	size_t count;
 	wm_scene_task tasks[WM_SCENE_TASK_MAX];
 };
@@ -108,7 +109,7 @@ static int scene_collect(wm_state*state,wm_scene*scene){
 	gui_window_manager_status status;
 	gui_window_desktop desktop,latest;
 	uint64_t bottom;
-	uint32_t desk_bottom=0;
+	uint32_t desk_bottom=0,layouts=0;
 	if(gui_window_client_desktop_get(&state->manager,WINDOW_UAPI_DESKTOP_ACTIVE,&desktop)<0)return -1;
 	scene->desktop=desktop.id;
 	scene->mobile=state->mobile_layout;
@@ -126,6 +127,7 @@ static int scene_collect(wm_state*state,wm_scene*scene){
 		scene->width=state->output_width;
 		scene->height=state->output_height-scene->top-(uint32_t)bottom;
 	}
+	if((scene->unframed=wm_tablet_unframed(state)))layouts=wm_tablet_layouts(state);
 	if(gui_window_client_manager_status(&state->manager,&status)<0)return -1;
 	for(uint32_t i=0;i<status.window_count;i++){
 		gui_window_manager_window window;
@@ -133,6 +135,7 @@ static int scene_collect(wm_state*state,wm_scene*scene){
 		if(gui_window_client_manager_window(&state->manager,0,i,0,status.generation,&window)<0)return -1;
 		if(window.desktop_id!=desktop.id||!wm_scene_task_window(state,&window))continue;
 		memset(&task,0,sizeof(task));
+		task.layouts=layouts;
 		task.birth=window.birth;
 		task.id=window.id;
 		task.frame=window.frame;
@@ -146,6 +149,8 @@ static int scene_collect(wm_state*state,wm_scene*scene){
 		task.stopped=window.activity&&!window_activity_draws(window.activity);
 		task.active=task.visible&&window.id==status.focused_id;
 		task.resizable=true;
+		if(!(window.capabilities&WINDOW_WINDOW_CAPABILITY_SPLIT))task.layouts&=~WM_SCENE_LAYOUT_SPLIT;
+		if(!(window.capabilities&WINDOW_WINDOW_CAPABILITY_FLOAT))task.layouts&=~WM_SCENE_LAYOUT_FLOAT;
 		for(size_t j=0;j<state->fullscreen_count;j++)
 			if(state->fullscreen_refs[j].id==window.id&&
 				state->fullscreen_refs[j].birth==window.birth)task.resizable=false;
@@ -207,6 +212,7 @@ static void scene_write(ipcbus_writer*w,const wm_scene*scene,uint64_t epoch,uint
 		if(t->stopped)scene_bool(w,"stopped",true);
 		scene_bool(w,"minimized",t->minimized);
 		scene_bool(w,"resizable",t->resizable);
+		if(scene->unframed)scene_int(w,"layouts",t->layouts);
 		ipcbus_write_key(w,"rect");
 		scene_rect(w,t->x,t->y,t->width,t->height);
 		ipcbus_write_map_end(w);

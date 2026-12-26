@@ -106,7 +106,7 @@ static bool wm_flag(ipcbus_view map,const char*key,bool*value){
 
 static int wm_scene_task_read(ipcbus_view item,uint32_t desktop,int64_t active,int64_t active_birth,struct wm_window_info*info){
 	ipcbus_view ref=ipcbus_view_get(item,"ref"),rect=ipcbus_view_get(item,"rect");
-	int64_t id,birth,x,y,width,height,pid,frame;
+	int64_t id,birth,x,y,width,height,pid,frame,layouts;
 	bool visible,stopped;
 	const char*title,*placement,*application;
 	size_t length;
@@ -125,6 +125,11 @@ static int wm_scene_task_read(ipcbus_view item,uint32_t desktop,int64_t active,i
 	if(visible)info->flags|=WINDOW_STATE_VISIBLE;
 	if(id==active&&birth==active_birth)info->flags|=WINDOW_STATE_FOCUSED;
 	if(wm_flag(item,"stopped",&stopped)&&stopped)info->flags|=WM_WINDOW_FLAG_STOPPED;
+	if(wm_number(item,"layouts",0,UINT32_MAX,&layouts)){
+		info->flags|=WM_WINDOW_FLAG_LAYOUTS;
+		if(layouts&WM_SCENE_LAYOUT_SPLIT)info->flags|=WM_WINDOW_FLAG_SPLITS;
+		if(layouts&WM_SCENE_LAYOUT_FLOAT)info->flags|=WM_WINDOW_FLAG_FLOATS;
+	}
 	if(!strcmp(placement,"maximized"))info->flags|=WM_WINDOW_FLAG_MAXIMIZED;
 	if(!strcmp(placement,"left")||!strcmp(placement,"right"))info->flags|=WM_WINDOW_FLAG_SNAPPED;
 	info->x=x,info->y=y;

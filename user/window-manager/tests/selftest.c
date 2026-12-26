@@ -5887,7 +5887,10 @@ static void test_tablet_open_hidden(void){
 	check(wm_tablet_split_open(&state,11,12,11,0)<0&&errno==ENOSPC&&
 		!wm_mock_action_since(&mock,0,WM_TEST_SET_VISIBLE,11,1),
 		"nothing is shown for a pair that has no room");
+	check(wm_tablet_layouts(&state)==WM_SCENE_LAYOUT_FLOAT,"and the Scene offers no split there");
 	state.output_width=1200;
+	check(wm_tablet_layouts(&state)==(WM_SCENE_LAYOUT_SPLIT|WM_SCENE_LAYOUT_FLOAT),
+		"with room it offers both");
 	check(wm_tablet_split_open(&state,11,13,11,0)<0&&errno==ENOENT&&!wm_test_windows[0].flags,
 		"the shell is no side of a split");
 	wm_test_capabilities[1]=WINDOW_WINDOW_CAPABILITY_RESIZE;

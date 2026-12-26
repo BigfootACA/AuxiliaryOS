@@ -135,6 +135,13 @@
 #define WM_WINDOW_FLAG_MINIMIZED UINT32_C(0x00040000)
 /* The Scene's stopped: it dropped its picture in the background and has to draw anew to be seen. */
 #define WM_WINDOW_FLAG_STOPPED   UINT32_C(0x00080000)
+/* A tablet's Scene has layouts: whether the window can have a side of a split, or float, as the screen is now. */
+#define WM_WINDOW_FLAG_LAYOUTS   UINT32_C(0x00100000)
+#define WM_WINDOW_FLAG_SPLITS    UINT32_C(0x00200000)
+#define WM_WINDOW_FLAG_FLOATS    UINT32_C(0x00400000)
+/* The bits of the Scene's layouts. */
+#define WM_SCENE_LAYOUT_SPLIT UINT32_C(1)
+#define WM_SCENE_LAYOUT_FLOAT UINT32_C(2)
 
 /*
  * A phone's shell answers the tap on an icon with a card that grows from it to
