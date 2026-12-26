@@ -18,10 +18,10 @@ static void poll_file_put(void*owner){
 	file_unref(owner);
 }
 
-static int poll_resize_array(void**array,size_t count,size_t size){
+static int poll_resize_array(void**array,size_t old,size_t count,size_t size){
 	void*grown;
 	if(unlikely(!array||!size||count>SIZE_MAX/size))return ENOMEM;
-	if(unlikely(!(grown=realloc(*array,count*size))))return ENOMEM;
+	if(unlikely(!(grown=kvrealloc(*array,old*size,count*size))))return ENOMEM;
 	*array=grown;
 	return 0;
 }
@@ -34,20 +34,20 @@ static int poll_table_grow(poll_table*table){
 	newcap=oldcap?oldcap*2:8;
 	if(unlikely(newcap<oldcap||newcap>SIZE_MAX/sizeof(*table->queues)))
 		return ENOMEM;
-	if(poll_resize_array((void**)&table->queues,newcap,sizeof(*table->queues)))
+	if(poll_resize_array((void**)&table->queues,oldcap,newcap,sizeof(*table->queues)))
 		return ENOMEM;
 	if(table->owners&&poll_resize_array(
-		(void**)&table->owners,newcap,sizeof(*table->owners)))return ENOMEM;
+		(void**)&table->owners,oldcap,newcap,sizeof(*table->owners)))return ENOMEM;
 	if(table->owner_get&&poll_resize_array(
-		(void**)&table->owner_get,newcap,sizeof(*table->owner_get)))return ENOMEM;
+		(void**)&table->owner_get,oldcap,newcap,sizeof(*table->owner_get)))return ENOMEM;
 	if(table->owner_put&&poll_resize_array(
-		(void**)&table->owner_put,newcap,sizeof(*table->owner_put)))return ENOMEM;
+		(void**)&table->owner_put,oldcap,newcap,sizeof(*table->owner_put)))return ENOMEM;
 	if(table->generations&&poll_resize_array(
-		(void**)&table->generations,newcap,sizeof(*table->generations)))return ENOMEM;
+		(void**)&table->generations,oldcap,newcap,sizeof(*table->generations)))return ENOMEM;
 	if(table->keys&&poll_resize_array(
-		(void**)&table->keys,newcap,sizeof(*table->keys)))return ENOMEM;
+		(void**)&table->keys,oldcap,newcap,sizeof(*table->keys)))return ENOMEM;
 	if(table->exclusive&&poll_resize_array(
-		(void**)&table->exclusive,newcap,sizeof(*table->exclusive)))return ENOMEM;
+		(void**)&table->exclusive,oldcap,newcap,sizeof(*table->exclusive)))return ENOMEM;
 	if(table->owners)memzero(table->owners+oldcap,(newcap-oldcap)*sizeof(*table->owners));
 	if(table->owner_get)memzero(table->owner_get+oldcap,(newcap-oldcap)*sizeof(*table->owner_get));
 	if(table->owner_put)memzero(table->owner_put+oldcap,(newcap-oldcap)*sizeof(*table->owner_put));
@@ -365,7 +365,7 @@ int poll_run(
 	int ready=0,r=0;
 	if(unlikely(nfds>FD_MAX))return -EINVAL;
 	if(nfds){
-		files=zalloc(sizeof(*files)*nfds);
+		files=kvzalloc(sizeof(*files)*nfds);
 		if(unlikely(!files))return -ENOMEM;
 	}
 	queues=zalloc(sizeof(*queues)*POLL_QUEUES_INITIAL);
@@ -417,7 +417,7 @@ int poll_run(
 		}
 		if(unlikely(table.count>entry_capacity)){
 			if(unlikely(poll_resize_array(
-				(void**)&entries,table.capacity,sizeof(*entries)
+				(void**)&entries,entry_capacity,table.capacity,sizeof(*entries)
 			)!=0)){
 				r=-ENOMEM;
 				poll_table_release(&table);
@@ -478,19 +478,19 @@ int poll_run(
 	}
 done:
 	if(files)poll_release_files(files,nfds);
-	free(entries);
-	free(verify_generations);
-	free(generations);
-	free(verify_keys);
-	free(keys);
-	free(verify_owners);
-	free(owners);
-	free(verify_owner_put);
-	free(owner_put);
-	free(verify_owner_get);
-	free(owner_get);
-	free(verify_queues);
-	free(queues);
-	free(files);
+	kvfree(entries);
+	kvfree(verify_generations);
+	kvfree(generations);
+	kvfree(verify_keys);
+	kvfree(keys);
+	kvfree(verify_owners);
+	kvfree(owners);
+	kvfree(verify_owner_put);
+	kvfree(owner_put);
+	kvfree(verify_owner_get);
+	kvfree(owner_get);
+	kvfree(verify_queues);
+	kvfree(queues);
+	kvfree(files);
 	return r?r:ready;
 }

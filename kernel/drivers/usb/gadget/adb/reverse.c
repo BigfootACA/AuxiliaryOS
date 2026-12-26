@@ -8,6 +8,7 @@
 #include <string.h>
 #include <kernel/core/log.h>
 #include <kernel/fs/filesystem.h>
+#include <kernel/mm/memory.h>
 #include <kernel/net/socket.h>
 #include <kernel/task/eventfd.h>
 #include <kernel/task/handoff.h>
@@ -315,13 +316,14 @@ static void adb_reverse_poll_release(poll_table *table)
 	if (!table)
 		return;
 	poll_table_release(table);
-	free(table->queues);
-	free(table->owners);
-	free(table->owner_get);
-	free(table->owner_put);
-	free(table->generations);
-	free(table->keys);
-	free(table->exclusive);
+	/* a growing table may have moved its arrays to single pages */
+	kvfree(table->queues);
+	kvfree(table->owners);
+	kvfree(table->owner_get);
+	kvfree(table->owner_put);
+	kvfree(table->generations);
+	kvfree(table->keys);
+	kvfree(table->exclusive);
 	memzero(table, sizeof(*table));
 }
 
@@ -385,8 +387,8 @@ static int adb_reverse_wait_listener(file *listener, file *shutdown_event)
 			break;
 		}
 		if (table.count > entries_capacity) {
-			wait_queue_entry *grown = realloc(
-				entries, table.capacity * sizeof(*entries));
+			wait_queue_entry *grown = kvrealloc(entries,
+				entries_capacity * sizeof(*entries), table.capacity * sizeof(*entries));
 			if (!grown) {
 				r = ENOMEM;
 				adb_reverse_poll_release(&table);
@@ -432,7 +434,7 @@ static int adb_reverse_wait_listener(file *listener, file *shutdown_event)
 		if (r)
 			break;
 	}
-	free(entries);
+	kvfree(entries);
 	return r;
 }
 

@@ -11,10 +11,10 @@ spinlock epoll_lock=spinlock_initiator;
 epoll_instance*epoll_instances;
 static uint64_t epoll_next_delivery_token=1;
 
-int epoll_resize_array(void**array,size_t count,size_t size){
+int epoll_resize_array(void**array,size_t old,size_t count,size_t size){
 	void*grown;
 	if(unlikely(!array||!size||count>SIZE_MAX/size))return ENOMEM;
-	if(unlikely(!(grown=realloc(*array,count*size))))return ENOMEM;
+	if(unlikely(!(grown=kvrealloc(*array,old*size,count*size))))return ENOMEM;
 	*array=grown;
 	return 0;
 }
@@ -156,7 +156,7 @@ static int epoll_take_snapshot(
 		if(!ep->closed)for(watch=ep->watches;watch;watch=watch->next){
 			if(unlikely(needed==SIZE_MAX)){
 				spinlock_unlock(&epoll_lock);
-				free(snapshot);
+				kvfree(snapshot);
 				return ENOMEM;
 			}
 			needed++;
@@ -169,9 +169,9 @@ static int epoll_take_snapshot(
 		}
 		spinlock_unlock(&epoll_lock);
 		if(unlikely(epoll_resize_array(
-			(void**)&snapshot,needed,sizeof(*snapshot)
+			(void**)&snapshot,capacity,needed,sizeof(*snapshot)
 		)!=0)){
-			free(snapshot);
+			kvfree(snapshot);
 			return ENOMEM;
 		}
 		capacity=needed;
@@ -216,26 +216,26 @@ int epoll_scan(
 	sources_exclusive=zalloc(sizeof(*sources_exclusive)*EPOLL_SOURCE_INITIAL);
 	allocation_failed=!sources||!source_owners||!source_owner_get||!source_owner_put||!source_generations||!source_keys||!sources_exclusive;
 	if(unlikely(allocation_failed)){
-		free(snapshot);
-		free(sources);
-		free(source_owners);
-		free(source_owner_get);
-		free(source_owner_put);
-		free(source_generations);
-		free(source_keys);
-		free(sources_exclusive);
+		kvfree(snapshot);
+		kvfree(sources);
+		kvfree(source_owners);
+		kvfree(source_owner_get);
+		kvfree(source_owner_put);
+		kvfree(source_generations);
+		kvfree(source_keys);
+		kvfree(sources_exclusive);
 		if(outer)outer->error=ENOMEM;
 		context->depth--;
 		return -ENOMEM;
 	}
 	if(unlikely((error=epoll_take_snapshot(ep,&snapshot,&count))!=0)){
-		free(sources);
-		free(source_owners);
-		free(source_owner_get);
-		free(source_owner_put);
-		free(source_generations);
-		free(source_keys);
-		free(sources_exclusive);
+		kvfree(sources);
+		kvfree(source_owners);
+		kvfree(source_owner_get);
+		kvfree(source_owner_put);
+		kvfree(source_generations);
+		kvfree(source_keys);
+		kvfree(sources_exclusive);
 		if(outer)outer->error=error;
 		context->depth--;
 		return -error;
@@ -326,14 +326,14 @@ int epoll_scan(
 	if(error&&consume&&ready>0&&delivery_ids)
 		epoll_restore_deliveries(ep,delivery_ids,(size_t)ready);
 	epoll_snapshot_release(snapshot,count);
-	free(source_generations);
-	free(source_keys);
-	free(source_owner_put);
-	free(source_owner_get);
-	free(source_owners);
-	free(sources);
-	free(sources_exclusive);
-	free(snapshot);
+	kvfree(source_generations);
+	kvfree(source_keys);
+	kvfree(source_owner_put);
+	kvfree(source_owner_get);
+	kvfree(source_owners);
+	kvfree(sources);
+	kvfree(sources_exclusive);
+	kvfree(snapshot);
 	context->depth--;
 	return error?-error:ready;
 }

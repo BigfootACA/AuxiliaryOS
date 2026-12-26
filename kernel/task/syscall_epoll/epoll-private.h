@@ -79,7 +79,7 @@ struct epoll_timespec64{
 extern spinlock epoll_lock;
 extern epoll_instance*epoll_instances;
 extern const file_operations epoll_file_ops;
-extern int epoll_resize_array(void**array,size_t count,size_t size);
+extern int epoll_resize_array(void**array,size_t old,size_t count,size_t size);
 extern epoll_instance*epoll_from_file(file*fo);
 extern epoll_instance*epoll_instance_get_locked(epoll_instance*ep);
 extern void epoll_instance_put(epoll_instance*ep);

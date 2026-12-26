@@ -245,6 +245,7 @@ extern void*mm_mem_alloc_pages(size_t pages);
 /* For the CPU only: pages apart in memory when no run is free. kvfree() takes both. */
 extern void*kvmalloc(size_t size);
 extern void*kvzalloc(size_t size);
+extern void*kvrealloc(void*buffer,size_t old_size,size_t size);
 extern void*mm_stack_alloc(size_t size);
 extern bool mm_physical_managed(uint64_t address,size_t size);
 extern size_t mm_get_phy_map_count(void);

@@ -291,6 +291,15 @@ void*kvzalloc(size_t size){
 	return p;
 }
 
+// always moves; old_size is what to keep of it
+void*kvrealloc(void*buffer,size_t old_size,size_t size){
+	void*p=kvmalloc(size);
+	if(!p)return NULL;
+	if(buffer)memcpy(p,buffer,MIN(old_size,size));
+	kvfree(buffer);
+	return p;
+}
+
 void kvfree(void*buffer){
 	uintn_t at=(uintn_t)buffer;
 	if(at>=VIRT_VMALLOC_START&&at<VIRT_VMALLOC_END){

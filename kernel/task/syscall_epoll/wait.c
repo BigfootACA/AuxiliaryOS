@@ -121,7 +121,7 @@ static int epoll_wait_run(
 		}
 		if(unlikely(table.count>entry_capacity)){
 			if(unlikely(epoll_resize_array(
-				(void**)&entries,table.capacity,sizeof(*entries)
+				(void**)&entries,entry_capacity,table.capacity,sizeof(*entries)
 			)!=0)){
 				r=-ENOMEM;
 				poll_table_release(&table);
@@ -185,21 +185,21 @@ static int epoll_wait_run(
 		poll_table_release(&table);
 	}
 done:
-	free(entries);
-	free(verify_exclusive);
-	free(queues);
-	free(verify_queues);
-	free(owners);
-	free(verify_owners);
-	free(owner_get);
-	free(verify_owner_get);
-	free(owner_put);
-	free(verify_owner_put);
-	free(generations);
-	free(verify_generations);
-	free(keys);
-	free(verify_keys);
-	free(exclusive);
+	kvfree(entries);
+	kvfree(verify_exclusive);
+	kvfree(queues);
+	kvfree(verify_queues);
+	kvfree(owners);
+	kvfree(verify_owners);
+	kvfree(owner_get);
+	kvfree(verify_owner_get);
+	kvfree(owner_put);
+	kvfree(verify_owner_put);
+	kvfree(generations);
+	kvfree(verify_generations);
+	kvfree(keys);
+	kvfree(verify_keys);
+	kvfree(exclusive);
 	return r?r:ready;
 }
 
@@ -225,10 +225,11 @@ static intn_t do_epoll_wait(
 		return -EINVAL;
 	}
 	capacity=MIN(maxevents,FD_MAX);
-	events=malloc((size_t)capacity*sizeof(*events));
-	delivery_ids=zalloc((size_t)capacity*sizeof(*delivery_ids));
+	events=kvmalloc((size_t)capacity*sizeof(*events));
+	delivery_ids=kvzalloc((size_t)capacity*sizeof(*delivery_ids));
 	if(unlikely(!events||!delivery_ids)){
-		free(events);
+		kvfree(events);
+		kvfree(delivery_ids);
 		file_unref(epfile);
 		return -ENOMEM;
 	}
@@ -252,8 +253,8 @@ static intn_t do_epoll_wait(
 		}
 	}
 done:
-	free(delivery_ids);
-	free(events);
+	kvfree(delivery_ids);
+	kvfree(events);
 	file_unref(epfile);
 	return r;
 }

@@ -38,9 +38,9 @@ static intn_t do_ppoll(
 	if(unlikely(!t||!(mm=t->mm)))return -EFAULT;
 	if(nfds){
 		if(unlikely(!user_fds||nfds>SIZE_MAX/sizeof(*fds)))return -EFAULT;
-		if(unlikely(!(fds=malloc(nfds*sizeof(*fds)))))return -ENOMEM;
+		if(unlikely(!(fds=kvmalloc(nfds*sizeof(*fds)))))return -ENOMEM;
 		if(mm_copy_from_user(mm,fds,user_fds,nfds*sizeof(*fds))!=0){
-			free(fds);
+			kvfree(fds);
 			return -EFAULT;
 		}
 	}
@@ -54,7 +54,7 @@ static intn_t do_ppoll(
 		mm,user_fds,fds,nfds*sizeof(*fds)
 	)!=0)r=-EFAULT;
 	done:
-	free(fds);
+	kvfree(fds);
 	return r;
 }
 
@@ -151,7 +151,7 @@ static intn_t do_select(
 			return -r;
 		have_sig=true;
 	}
-	if(nfds&&!(fds=zalloc(nfds*sizeof(*fds)))){
+	if(nfds&&!(fds=kvzalloc(nfds*sizeof(*fds)))){
 		if(have_sig)poll_restore_mask(saved,changed,false);
 		return -ENOMEM;
 	}
@@ -165,7 +165,7 @@ static intn_t do_select(
 	if(r>=0)for(nfds_t i=0;i<nfds;i++)
 		if(fds[i].fd>=0&&(fds[i].revents&POLLNVAL))r=-EBADF;
 	if(have_sig)poll_restore_mask(saved,changed,r==-EINTR);
-	if(r<0){free(fds);return r;}
+	if(r<0){kvfree(fds);return r;}
 	memzero(&out_read,sizeof(out_read));
 	memzero(&out_write,sizeof(out_write));
 	memzero(&out_except,sizeof(out_except));
@@ -176,7 +176,7 @@ static intn_t do_select(
 			select_set(i,&out_write);
 		if(fds[i].revents&POLLPRI)select_set(i,&out_except);
 	}
-	free(fds);
+	kvfree(fds);
 	if(readfds&&mm_copy_to_user(mm,readfds,&out_read,bytes))return -EFAULT;
 	if(writefds&&mm_copy_to_user(mm,writefds,&out_write,bytes))return -EFAULT;
 	if(exceptfds&&mm_copy_to_user(mm,exceptfds,&out_except,bytes))return -EFAULT;
