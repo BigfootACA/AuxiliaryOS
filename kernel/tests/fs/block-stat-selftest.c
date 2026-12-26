@@ -12,6 +12,7 @@
 #include<kernel/mm/writeback.h>
 #include<kernel/ipc/ipcbus.h>
 #include"../../drivers/storage/block/block-partition-private.h"
+#include<int128.h>
 #include<stdio.h>
 #include<stdlib.h>
 
@@ -675,8 +676,7 @@ static int discard_worker(void*arg){
 static void test_tick_conversion(void){
 	uint64_t frequency=1000000000ULL;
 	uint64_t ticks=frequency*(UINT64_MAX/frequency)+1ULL;
-	uint128_t exact=(uint128_t)ticks*1000ULL/frequency;
-	uint64_t expected=(uint64_t)MIN(exact,UINT64_MAX);
+	uint64_t expected=aux_u128_muldiv_sat_u64(ticks,1000ULL,frequency);
 
 	check(blk_stat_test_ticks_to_milliseconds(ticks,frequency)==expected,
 		"large cumulative statistics avoid multiplication overflow");

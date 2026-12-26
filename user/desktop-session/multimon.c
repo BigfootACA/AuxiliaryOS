@@ -2,6 +2,7 @@
 
 #include"multimon.h"
 #include<errno.h>
+#include<int128.h>
 #include<limits.h>
 #include<stdio.h>
 #include<string.h>
@@ -255,17 +256,23 @@ static int multimon_scale_point(
 	scale=multimon_scale(display);
 	if(!scale){errno=EINVAL;return -1;}
 	if(to_logical){
-		__int128 lx=(__int128)x*160U*DESKTOP_MULTIMON_SCALE_ONE;
-		__int128 ly=(__int128)y*160U*DESKTOP_MULTIMON_SCALE_ONE;
-		lx/=(int64_t)scale,ly/=(int64_t)scale;
-		if(lx<INT64_MIN||lx>INT64_MAX||ly<INT64_MIN||ly>INT64_MAX){errno=EOVERFLOW;return -1;}
-		*rx=(int64_t)lx,*ry=(int64_t)ly;
+		int64_t num=(int64_t)(160ULL*DESKTOP_MULTIMON_SCALE_ONE);
+		int64_t lx,ly;
+		if(!aux_i128_muldiv_checked_s64(x,num,(int64_t)scale,&lx)||
+			!aux_i128_muldiv_checked_s64(y,num,(int64_t)scale,&ly)){
+			errno=EOVERFLOW;
+			return -1;
+		}
+		*rx=lx,*ry=ly;
 	}else{
-		__int128 px=(__int128)x*(int64_t)scale;
-		__int128 py=(__int128)y*(int64_t)scale;
-		px/=160U*DESKTOP_MULTIMON_SCALE_ONE,py/=160U*DESKTOP_MULTIMON_SCALE_ONE;
-		if(px<INT64_MIN||px>INT64_MAX||py<INT64_MIN||py>INT64_MAX){errno=EOVERFLOW;return -1;}
-		*rx=(int64_t)px,*ry=(int64_t)py;
+		int64_t den=(int64_t)(160ULL*DESKTOP_MULTIMON_SCALE_ONE);
+		int64_t px,py;
+		if(!aux_i128_muldiv_checked_s64(x,(int64_t)scale,den,&px)||
+			!aux_i128_muldiv_checked_s64(y,(int64_t)scale,den,&py)){
+			errno=EOVERFLOW;
+			return -1;
+		}
+		*rx=px,*ry=py;
 	}
 	return 0;
 }

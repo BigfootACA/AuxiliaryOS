@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include"ext4-grow.h"
+#include<int128.h>
 #include<kernel/fs/ext4-profile.h>
 
 #define EXT4_GROW_BLOCK_SIZE 4096U
@@ -412,7 +413,8 @@ int mkfs_ext4_grow(mkfs_disk*disk){
 	if(new_free>geometry.new_blocks||new_inodes>UINT32_MAX||new_free_inodes>UINT32_MAX){
 		error=EFBIG;goto done;
 	}
-	new_reserved=(uint64_t)(((__uint128_t)old_reserved*geometry.new_blocks)/geometry.old_blocks);
+	new_reserved=aux_u128_muldiv_sat_u64(
+		old_reserved,geometry.new_blocks,geometry.old_blocks);
 	error=mkfs_ext4_growth_resize_inode(disk,&geometry,descriptors,false);
 	if(error)goto done;
 	error=mkfs_ext4_growth_extend_last(disk,&geometry,descriptors,&added,true);

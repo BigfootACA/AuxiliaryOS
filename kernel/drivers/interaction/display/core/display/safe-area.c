@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include<errno.h>
+#include<int128.h>
 #include<limits.h>
 #include<stdlib.h>
 #include<kernel/interaction/display/display-core.h>
@@ -93,9 +94,9 @@ static bool display_safe_area_clip_valid(const struct display_clip*clip,uint32_t
 
 static uint32_t display_safe_area_circle_half(uint32_t radius){
 	uint32_t half=radius;
-	while(half&&
-		(uint128_t)(2U*half-1U)*(2U*half-1U)*2U>
-		(uint128_t)radius*radius*4U)half--;
+	while(half&&aux_u128_cmp(
+		aux_u128_shl(aux_u128_mul64(2U*half-1U,2U*half-1U),1),
+		aux_u128_shl(aux_u128_mul64(radius,radius),2))>0)half--;
 	return half;
 }
 
@@ -125,13 +126,16 @@ static bool display_safe_area_geometry_valid(
 			uint32_t second_y=height-second;
 			int64_t dx=(int64_t)first_x-(int64_t)second_x;
 			int64_t dy=(int64_t)first_y-(int64_t)second_y;
-			uint128_t distance=(uint128_t)(dx<0?-dx:dx)*(uint128_t)(dx<0?-dx:dx)+
-				(uint128_t)(dy<0?-dy:dy)*(uint128_t)(dy<0?-dy:dy);
+			uint64_t adx=(uint64_t)(dx<0?-dx:dx);
+			uint64_t ady=(uint64_t)(dy<0?-dy:dy);
+			aux_u128_t distance=aux_u128_add(
+				aux_u128_mul64(adx,adx),aux_u128_mul64(ady,ady));
 			uint64_t sum=(uint64_t)first+second;
 			/* The quarter disks only face one another when their corner
 			 * squares overlap on both axes.  Equal edge sums merely meet
 			 * at a panel edge or its centre and remain legal. */
-			if(sum>width&&sum>height&&distance<(uint128_t)sum*sum)return false;
+			if(sum>width&&sum>height&&
+				aux_u128_cmp(distance,aux_u128_mul64(sum,sum))<0)return false;
 		}
 	}
 	return true;
@@ -170,9 +174,13 @@ static bool display_safe_area_corner_allowed(
 	if(!radius)return true;
 	dx=(int64_t)px-(int64_t)center_x*2;
 	dy=(int64_t)py-(int64_t)center_y*2;
-	return (uint128_t)(dx<0?-dx:dx)*(uint128_t)(dx<0?-dx:dx)+
-		(uint128_t)(dy<0?-dy:dy)*(uint128_t)(dy<0?-dy:dy)<=
-		(uint128_t)radius*radius*4U;
+	{
+		uint64_t adx=(uint64_t)(dx<0?-dx:dx);
+		uint64_t ady=(uint64_t)(dy<0?-dy:dy);
+		return aux_u128_cmp(
+			aux_u128_add(aux_u128_mul64(adx,adx),aux_u128_mul64(ady,ady)),
+			aux_u128_shl(aux_u128_mul64(radius,radius),2))<=0;
+	}
 }
 
 bool display_safe_area_pixel_allowed(
@@ -193,7 +201,9 @@ bool display_safe_area_pixel_allowed(
 			int64_t dy=(int64_t)y*2+1-(int64_t)area->clip.cy*2;
 			uint64_t radius=(uint64_t)area->clip.radius*2U;
 			uint64_t adx=(uint64_t)(dx<0?-dx:dx),ady=(uint64_t)(dy<0?-dy:dy);
-			if((uint128_t)adx*adx+(uint128_t)ady*ady>(uint128_t)radius*radius)return false;
+			if(aux_u128_cmp(
+				aux_u128_add(aux_u128_mul64(adx,adx),aux_u128_mul64(ady,ady)),
+				aux_u128_mul64(radius,radius))>0)return false;
 		}break;
 		case DISPLAY_CLIP_UNKNOWN:break;
 		default:return false;
@@ -257,9 +267,10 @@ static bool display_safe_area_corner_pixel(
 ){
 	int64_t dx=(int64_t)x*2+1-(int64_t)center_x*2;
 	int64_t dy=(int64_t)y*2+1-(int64_t)center_y*2;
-	return (uint128_t)(dx<0?-dx:dx)*(uint128_t)(dx<0?-dx:dx)+
-		(uint128_t)(dy<0?-dy:dy)*(uint128_t)(dy<0?-dy:dy)<=
-		(uint128_t)radius*radius*4U;
+	uint64_t adx=(uint64_t)(dx<0?-dx:dx),ady=(uint64_t)(dy<0?-dy:dy);
+	return aux_u128_cmp(
+		aux_u128_add(aux_u128_mul64(adx,adx),aux_u128_mul64(ady,ady)),
+		aux_u128_shl(aux_u128_mul64(radius,radius),2))<=0;
 }
 
 typedef struct display_safe_area_column_bounds{

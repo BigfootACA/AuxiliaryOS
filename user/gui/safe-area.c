@@ -2,6 +2,7 @@
 
 #include<gui/safe-area.h>
 #include<errno.h>
+#include<int128.h>
 #include<string.h>
 
 void gui_safe_area_clear(gui_safe_area*area){
@@ -38,17 +39,17 @@ static uint32_t gui_safe_area_max(uint32_t first,uint32_t second){
 
 static uint32_t gui_safe_area_corner_inset(uint32_t radius){
 	uint32_t inset=radius;
-	while(inset&&
-		(uint128_t)(2U*inset-1U)*(2U*inset-1U)*2U>
-		(uint128_t)radius*radius*4U)inset--;
+	while(inset&&aux_u128_cmp(
+		aux_u128_shl(aux_u128_mul64(2U*inset-1U,2U*inset-1U),1),
+		aux_u128_shl(aux_u128_mul64(radius,radius),2))>0)inset--;
 	return radius-inset;
 }
 
 static uint32_t gui_safe_area_circle_half(uint32_t radius){
 	uint32_t half=radius;
-	while(half&&
-		(uint128_t)(2U*half-1U)*(2U*half-1U)*2U>
-		(uint128_t)radius*radius*4U)half--;
+	while(half&&aux_u128_cmp(
+		aux_u128_shl(aux_u128_mul64(2U*half-1U,2U*half-1U),1),
+		aux_u128_shl(aux_u128_mul64(radius,radius),2))>0)half--;
 	return half;
 }
 

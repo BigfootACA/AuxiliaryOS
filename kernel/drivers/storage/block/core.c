@@ -20,6 +20,7 @@
 #include<kernel/time/timer.h>
 #include<kernel/fs/sysfs.h>
 #include<kernel/soc/cpu.h>
+#include<int128.h>
 #include<stdlib.h>
 #include<stdio.h>
 
@@ -129,10 +130,8 @@ static blk_cpu_stats*blk_stat_cpu(gendisk*disk){
 }
 
 static uint64_t blk_stat_ticks_to_milliseconds_at(uint64_t ticks,uint64_t frequency){
-	uint128_t milliseconds;
 	if(!frequency)return 0;
-	milliseconds=(uint128_t)ticks*1000/frequency;
-	return milliseconds>UINT64_MAX?UINT64_MAX:(uint64_t)milliseconds;
+	return aux_u128_muldiv_sat_u64(ticks,1000U,frequency);
 }
 
 static uint64_t blk_stat_ticks_to_milliseconds(uint64_t ticks){

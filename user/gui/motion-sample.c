@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include<gui/motion.h>
+#include<int128.h>
 #include<math.h>
 
 static const struct gui_motion_spec specs[GUI_MOTION_TOKEN_COUNT]={
@@ -39,9 +40,8 @@ static int32_t linear(int32_t from,int32_t to,uint64_t elapsed,uint64_t duration
 	uint64_t span=(uint64_t)((int64_t)(from<to?to:from)-low);
 	if(!span)return from;
 	if(reverse)elapsed=duration-elapsed;
-	__uint128_t product=(__uint128_t)span*elapsed;
-	uint64_t q=(uint64_t)(product/duration);
-	uint64_t r=(uint64_t)(product%duration);
+	uint64_t q=0,r=0;
+	aux_u128_muldivmod_u64(span,elapsed,duration,&q,&r);
 	int64_t base=(int64_t)low+(int64_t)q;
 	return (int32_t)(base+(r>duration-r||(r==duration-r&&base>=0)));
 }
