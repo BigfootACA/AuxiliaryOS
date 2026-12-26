@@ -251,7 +251,7 @@ fun SettingsTablet(s: UiState, a: SettingsActions, c: CmdlineActions, navWidth: 
 }
 
 val CMDLINE_PRESETS = listOf(
-    "loglevel=6", "panic=0", "bootlogo=0", "qcom_ufs.readonly=1", "usb_gadget_functions=adb", "keep_bootcon",
+    "loglevel=6", "panic=30", "bootlogo=0", "qcom_ufs.readonly=1", "usb_gadget_functions=adb", "keep_bootcon",
 )
 
 /** Adds or removes [p]; adding replaces another value of the same key. */
