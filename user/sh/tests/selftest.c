@@ -1025,6 +1025,43 @@ static void arithmetic_end_test(void){
 		"arithmetic does not read past the end of an expression",NULL);
 }
 
+/* Doubles a word until there are far more than a directory full of names. */
+#define MANY_WORDS(times) "a=w;for i in " times ";do a=\"$a $a\";done;"
+
+/* What starting a program fails with when count more arguments have length characters each, the last one last. */
+static int argument_error(unsigned count,size_t length,size_t last){
+	enum{MOST=40};
+	static char word[8192];
+	char*argv[MOST+4]={"sh","-c","exit 0"};
+	char*envp[]={"PATH=/bin",NULL};
+	int status=0;
+	pid_t pid;
+	if(count>MOST||length>=sizeof(word)||last>=sizeof(word))return EINVAL;
+	memset(word,'w',sizeof(word)-1);
+	for(unsigned i=0;i<count;i++)argv[3+i]=word+sizeof(word)-1-(i+1==count?last:length);
+	if(!(pid=fork())){
+		execve("/bin/sh",argv,envp);
+		_exit(errno);
+	}
+	if(pid<0||waitpid(pid,&status,0)!=pid||!WIFEXITED(status))return ECHILD;
+	return WEXITSTATUS(status);
+}
+
+static void argument_count_tests(void){
+	/* The first three, 32 of 4000 characters and the NULL leave 2739 of 128 KiB for the last. */
+	check(argument_error(33,4000,2730)==0,"arguments may take 128 KiB with the pointers to them",NULL);
+	check(argument_error(33,4000,2731)==E2BIG,"a byte more is too much, the last pointer counts as well",NULL);
+	check(argument_error(1,0,4095)==0,"an argument may have 4095 characters",NULL);
+	check(argument_error(1,0,4096)==E2BIG,"a longer one is too long, not a bad address",NULL);
+	expect_script("a program takes a thousand arguments",
+		MANY_WORDS("1 2 3 4 5 6 7 8 9 10")"/bin/sh -c 'echo $#' sh $a","1024\n",0);
+	expect_error("a program on PATH that is given too many says so",
+		MANY_WORDS("1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16")"cat $a",126,
+		strerror(E2BIG),strerror(ENOENT));
+	expect_error("a program that is not there is still not found",
+		"no-such-program",127,strerror(ENOENT),"");
+}
+
 int main(int argc,char**argv){
 	if(argc==3&&!strcmp(argv[1],"--check-pgrp")){
 		if(getpgrp()!=strtol(argv[2],NULL,10))return 1;
@@ -1054,6 +1091,7 @@ int main(int argc,char**argv){
 	expect_error("set does not enable monitor options","set -m",2,"only set --","");
 	file_test_tests();
 	file_test_tests();
+	argument_count_tests();
 	printf("sh selftest: %u passed, %u failed\n",passed,failed);
 	return failed?1:0;
 }

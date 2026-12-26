@@ -516,17 +516,17 @@ int elf_setup_stack_args(
 	if(unlikely(!mm||!sp))RET(EINVAL);
 	if(unlikely((r=elf_setup_stack(mm,&top))!=0))RET(r);
 	if(argv)while(argv[argc]){
-		if(unlikely(argc>=128))RET(E2BIG);
+		if(unlikely(argc>=EXEC_ARG_BYTES_MAX/sizeof(*av)))RET(E2BIG);
 		argc++;
 	}
 	if(envp)while(envp[envc]){
-		if(unlikely(envc>=128))RET(E2BIG);
+		if(unlikely(envc>=EXEC_ARG_BYTES_MAX/sizeof(*ev)))RET(E2BIG);
 		envc++;
 	}
 
-	if(unlikely(!(av=zalloc((argc+1)*sizeof(*av)))))RET(ENOMEM);
-	if(unlikely(!(ev=zalloc((envc+1)*sizeof(*ev))))){
-		free(av);
+	if(unlikely(!(av=kvzalloc((argc+1)*sizeof(*av)))))RET(ENOMEM);
+	if(unlikely(!(ev=kvzalloc((envc+1)*sizeof(*ev))))){
+		kvfree(av);
 		RET(ENOMEM);
 	}
 	at=top;
@@ -589,7 +589,7 @@ int elf_setup_stack_args(
 	/* argc + argv + NULL + envp + NULL + auxv pairs ending with AT_NULL */
 	aux_words=aux?40:2; /* up to 19 key/value pairs + AT_NULL = 40 words */
 	words=1+(argc+1)+(envc+1)+aux_words;
-	if(unlikely(!(vec=zalloc(words*sizeof(*vec))))){
+	if(unlikely(!(vec=kvzalloc(words*sizeof(*vec))))){
 		r=SETERR(ENOMEM);goto done;
 	}
 	vec[0]=argc;
@@ -635,7 +635,7 @@ int elf_setup_stack_args(
 		mm->start_stack=at;
 	}
 done:
-	free(vec),free(av),free(ev);
+	kvfree(vec),kvfree(av),kvfree(ev);
 	if(unlikely(r!=0))RET(r);
 	return 0;
 }

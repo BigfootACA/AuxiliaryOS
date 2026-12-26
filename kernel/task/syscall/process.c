@@ -180,46 +180,57 @@ static void free_strv(char**v){
 	size_t i;
 	if(!v)return;
 	for(i=0;v[i];i++)free(v[i]);
-	free(v);
+	kvfree(v);
 }
 
 static int copy_strv(mm_struct*mm,uintn_t src,char***out){
-	char**v;
+	char**v,**grown;
 	char*tmp;
-	size_t i,total=0;
+	size_t i,total=sizeof(uintn_t),capacity=32;
 	uintn_t p;
+	int r;
 	if(unlikely(!out))RET(EINVAL);
 	*out=NULL;
-	if(unlikely(!(v=zalloc(129*sizeof(*v)))))RET(ENOMEM);
+	if(unlikely(!(v=kvzalloc(capacity*sizeof(*v)))))RET(ENOMEM);
 	if(!src){
 		*out=v;
 		return 0;
 	}
 	if(unlikely(!(tmp=malloc(4096)))){
-		free(v);
+		kvfree(v);
 		RET(ENOMEM);
 	}
-	for(i=0;i<128;i++){
+	// the pointers count as well, the last NULL among them, so empty strings come to an end too
+	for(i=0;;i++){
 		if(mm_copy_from_user(mm,&p,src+i*sizeof(p),sizeof(p))!=0){
 			free(tmp),free_strv(v);
 			RET(EFAULT);
 		}
 		if(!p)break;
-		if(mm_copy_str_from_user(mm,tmp,p,4096)!=0){
+		if((r=mm_copy_str_from_user(mm,tmp,p,4096))!=0){
 			free(tmp),free_strv(v);
-			RET(EFAULT);
+			RET(r==ENAMETOOLONG?E2BIG:EFAULT);
 		}
-		total+=strlen(tmp)+1;
-		if(unlikely(total>32768||!(v[i]=strdup(tmp)))){
+		total+=sizeof(p)+strlen(tmp)+1;
+		if(unlikely(total>EXEC_ARG_BYTES_MAX)){
 			free(tmp),free_strv(v);
-			RET(total>32768?E2BIG:ENOMEM);
+			RET(E2BIG);
+		}
+		if(i+1==capacity){
+			if(unlikely(!(grown=kvzalloc(capacity*2*sizeof(*v))))){
+				free(tmp),free_strv(v);
+				RET(ENOMEM);
+			}
+			memcpy(grown,v,capacity*sizeof(*v));
+			kvfree(v);
+			v=grown,capacity*=2;
+		}
+		if(unlikely(!(v[i]=strdup(tmp)))){
+			free(tmp),free_strv(v);
+			RET(ENOMEM);
 		}
 	}
 	free(tmp);
-	if(unlikely(i==128)){
-		free_strv(v);
-		RET(E2BIG);
-	}
 	*out=v;
 	return 0;
 }

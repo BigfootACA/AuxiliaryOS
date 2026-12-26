@@ -6091,7 +6091,7 @@ expect_in "pkgd-principal" "$LOGDIR/pkgd-principal.log" \
 expect_count "pkgd-principal" "$LOGDIR/pkgd-principal.log" 0 \
 	"SKIP: only process 1" \
 	"the session principal is checked in a service of its own"
-run_case "sh" 1 yes "loglevel=6 rdinit=/bin/sh-selftest poweroff_after_test"
+run_case "sh" 1 yes "loglevel=6 kv_pages_test driver_selftest=exec-arguments rdinit=/bin/sh-selftest poweroff_after_test"
 run_case "script" 2 yes "loglevel=6 driver_selftest=execmem rdinit=/bin/script-selftest poweroff_after_test"
 run_case "dlopen" 2 yes "loglevel=6 rdinit=/bin/dlopen-selftest poweroff_after_test"
 run_case "libc-string" 1 yes "loglevel=6 rdinit=/bin/libc-string-selftest poweroff_after_test"
@@ -6101,6 +6101,9 @@ expect_in "libc-string" "$LOGDIR/libc-string.log" \
 expect_in "sh" "$LOGDIR/sh.log" \
 	'sh selftest: [1-9][0-9]* passed, 0 failed' \
 	"break, continue and arithmetic expansion match POSIX behaviour"
+expect_in "sh" "$LOGDIR/sh.log" \
+	'many arguments: 1 checks, 0 failures' \
+	"a program takes many arguments without pages side by side"
 expect_in "script" "$LOGDIR/script.log" \
 	'script selftest: [1-9][0-9]* passed, 0 failed' \
 	"all script engines use the common system API backend"

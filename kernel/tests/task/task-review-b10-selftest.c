@@ -30,6 +30,7 @@
 #include<kernel/task/task-api.h>
 #include "../../task/sched/sched-private.h"
 #include<kernel/tests/selftest.h>
+#include<platform.h>
 #if defined(HAVE_cpu_context_aarch64)
 #include"../../task/signal/frame-aarch64.h"
 #endif
@@ -1291,6 +1292,38 @@ static int b10_random_failure_test(void){
 	mm_unref(mm);
 	return b10_result("AT_RANDOM failure handling",failures);
 }
+
+#if defined(CONFIG_MM_SELFTEST)&&defined(ARCH_VMAP_SHARED)
+extern void mm_test_set_no_runs(task*t);
+
+/* Many arguments need more than a page to be put on the stack, but no pages side by side. */
+static int exec_argument_test(void){
+	enum{COUNT=3000};
+	elf_aux_info aux={0};
+	char**strings=malloc((COUNT+1)*sizeof(*strings));
+	mm_struct*mm=mm_new();
+	uintn_t sp=0,argc=0;
+	int result=ENOMEM;
+	unsigned failures=0;
+	if(strings&&mm){
+		for(unsigned i=0;i<COUNT;i++)strings[i]="word";
+		strings[COUNT]=NULL;
+		mm_test_set_no_runs(task_current());
+		result=elf_setup_stack_args(mm,&sp,strings,strings,&aux);
+		mm_test_set_no_runs(NULL);
+		if(!result)result=mm_copy_from_user(mm,&argc,sp,sizeof(argc));
+	}
+	if(result||argc!=COUNT){
+		failures++;
+		log_error("FAIL: many arguments are put on the stack in fragmented memory: %s",strerror(result));
+	}else b10_passed++;
+	if(mm)mm_unref(mm);
+	free(strings);
+	return b10_result("many arguments",failures);
+}
+REGISTER_DRIVER_SELFTEST(exec_arguments,"exec-arguments",
+	"many arguments do not need pages side by side",exec_argument_test,SELFTEST_DEFAULT);
+#endif
 
 REGISTER_DRIVER_SELFTEST(b10_waitid,"review-b10-waitid",
 	"waitid exits only after a zombie process loses its threads",b10_waitid_test,SELFTEST_DEFAULT);

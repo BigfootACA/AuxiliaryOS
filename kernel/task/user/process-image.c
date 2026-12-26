@@ -158,7 +158,7 @@ static char*flatten_strings(char*const strings[],size_t*length){
 		if(unlikely(len>SIZE_MAX-total))EPRET(E2BIG);
 		total+=len;
 	}
-	out=malloc(total?:1);
+	out=kvmalloc(total?:1);
 	if(unlikely(!out))return NULL;
 	if(strings)for(size_t i=0;strings[i];i++){
 		len=strlen(strings[i])+1;
@@ -485,7 +485,7 @@ int user_task_entry(void*arg){
 fail:
 	if(creds_ready)security_cred_abort(&next_creds);
 	if(t)t->exec_error=r;
-	free(task_cmdline);
+	kvfree(task_cmdline);
 	if(t&&t->mm==mm)t->mm=NULL;
 	exec_image_discard(&image);
 	user_start_info_free(info);
@@ -618,7 +618,7 @@ static intn_t task_execve_common(
 	arch_task_sve_disable(t);
 #endif
 	free(oldname);
-	free(oldcmdline);
+	kvfree(oldcmdline);
 	task_environment_put(old_environ);
 	fdtable_close_exec(t->files);
 	signal_state_exec(t->signals);
@@ -643,7 +643,7 @@ fail:
 	if(creds_ready)security_cred_abort(&next_creds);
 	if(exec_lock_mm)mutex_unlock(&exec_lock_mm->exec_lock);
 	nsproxy_put(exec_namespaces);
-	free(cmdline);
+	kvfree(cmdline);
 	task_environment_put(environ);
 	exec_image_discard(&image);
 	return -r;

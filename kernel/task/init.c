@@ -383,7 +383,7 @@ static void task_destroy(task*t){
 	t->files=NULL,t->fs=NULL,t->mm=NULL,t->signals=NULL;
 	if(t->stack)kvfree(t->stack);
 	if(t->name)free(t->name);
-	if(t->cmdline)free(t->cmdline);
+	if(t->cmdline)kvfree(t->cmdline);
 	task_environment_put(t->environ);
 	t->stack=NULL,t->name=NULL,t->cmdline=NULL,t->cmdline_len=0;
 	t->environ=NULL;

@@ -17,6 +17,12 @@ extern "C"{
 /* a sane bound, an executable with more headers than this is not one */
 #define ELF_MAX_PHDRS 64
 
+/*
+ * What the strings of argv, or those of envp, may take with the pointers to
+ * them: an eighth of the stack they are put on for each of the two.
+ */
+#define EXEC_ARG_BYTES_MAX 0x20000U
+
 #if defined(HAVE_file)&&defined(HAVE_mm_struct)&&defined(HAVE_uintn_t)
 /*
  * Aux vector values the dynamic linker and CRT expect on the initial stack.

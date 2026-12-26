@@ -2,6 +2,7 @@
 #include<stdint.h>
 #include<stdlib.h>
 #include<string.h>
+#include<kernel/mm/memory.h>
 #include<kernel/task/environment.h>
 
 task_environment*task_environment_new(char*const strings[]){
@@ -11,7 +12,7 @@ task_environment*task_environment_new(char*const strings[]){
 		if(size>SIZE_MAX-sizeof(task_environment)-length){errno=E2BIG;return NULL;}
 		length+=size;
 	}
-	task_environment*env=malloc(sizeof(*env)+length);
+	task_environment*env=kvmalloc(sizeof(*env)+length);
 	if(!env)return NULL;
 	env->refs=1;
 	env->length=length;
@@ -29,5 +30,5 @@ task_environment*task_environment_get(task_environment*env){
 }
 
 void task_environment_put(task_environment*env){
-	if(env&&__atomic_sub_fetch(&env->refs,1,__ATOMIC_ACQ_REL)==0)free(env);
+	if(env&&__atomic_sub_fetch(&env->refs,1,__ATOMIC_ACQ_REL)==0)kvfree(env);
 }

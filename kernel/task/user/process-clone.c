@@ -125,7 +125,7 @@ intn_t task_clone(
 #if defined(__x86_64__)
 	if((flags&CLONE_SETTLS)&&!arch_task_user_tls_valid(tls))return -EPERM;
 #endif
-	cmdline=malloc(parent->cmdline_len?:1);
+	cmdline=kvmalloc(parent->cmdline_len?:1);
 	if(unlikely(!cmdline))return -ENOMEM;
 	if(parent->cmdline_len)memcpy(cmdline,parent->cmdline,parent->cmdline_len);
 	else cmdline[0]=0;
@@ -136,20 +136,20 @@ intn_t task_clone(
 		if(!mm)clone_error=errno==EAGAIN?EAGAIN:ENOMEM;
 	}
 	if(unlikely(!mm)){
-		free(cmdline);
+		kvfree(cmdline);
 		task_environment_put(environ);
 		return -clone_error;
 	}
 	child=task_create_ex(parent->name?:"forked",fork_child_entry,NULL,parent->priority,false);
 	if(unlikely(!child)){
-		free(cmdline);
+		kvfree(cmdline);
 		task_environment_put(environ);
 		mm_unref(mm);
 		return -ENOMEM;
 	}
 	if((r=nsproxy_clone(parent->nsproxy,flags,&nsproxy))!=0){
 		task_free(child);
-		free(cmdline);
+		kvfree(cmdline);
 		task_environment_put(environ);
 		mm_unref(mm);
 		return -r;
@@ -157,7 +157,7 @@ intn_t task_clone(
 	task_nsproxy_install(child,nsproxy);
 	if((r=task_pid_ns_assign(child,parent,flags))!=0){
 		task_free(child);
-		free(cmdline);
+		kvfree(cmdline);
 		task_environment_put(environ);
 		mm_unref(mm);
 		return -r;
@@ -338,7 +338,7 @@ fail:
 	if(pidfd>=0)fd_unreserve(pidfd);
 	if(pidfile)file_unref(pidfile);
 	if(mm)mm_unref(mm);
-	free(cmdline);
+	kvfree(cmdline);
 	task_environment_put(environ);
 	if(child)task_free(child);
 	return r<0?r:-r;

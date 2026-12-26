@@ -139,10 +139,27 @@ void mm_mem_init(void){
  */
 #define SLAB_GUARANTEED_ALIGN 16
 
+#ifdef CONFIG_MM_SELFTEST
+/* The task that finds no two free pages side by side, as in fragmented memory. */
+static task*mm_test_no_runs;
+
+void mm_test_set_no_runs(task*t){
+	__atomic_store_n(&mm_test_no_runs,t,__ATOMIC_RELEASE);
+}
+
+static bool mm_test_no_run(size_t size){
+	task*t=__atomic_load_n(&mm_test_no_runs,__ATOMIC_ACQUIRE);
+	return size>PAGE_SIZE&&unlikely(t)&&t==task_current();
+}
+#endif
+
 void*mm_mem_alloc(size_t size){
 	if(unlikely(size==0))EPRET(EINVAL);
 #if WORD_SIZE==8
 	if(unlikely(size>=BITMASK(48)))EPRET(ENOMEM);
+#endif
+#ifdef CONFIG_MM_SELFTEST
+	if(mm_test_no_run(size))EPRET(ENOMEM);
 #endif
 	if(likely(mm_slab_is_ready()))return mm_slab_alloc(size);
 	// still booting, the page allocator does not exist yet
@@ -160,6 +177,9 @@ void*mm_mem_alloc_align(size_t align,size_t size){
 	if(unlikely(size>=BITMASK(48)))EPRET(ENOMEM);
 #endif
 	if(unlikely(!mm_slab_is_ready()))return mm_early_alloc(size,align);
+#ifdef CONFIG_MM_SELFTEST
+	if(mm_test_no_run(size))EPRET(ENOMEM);
+#endif
 	if(align<=SLAB_GUARANTEED_ALIGN)return mm_slab_alloc(size);
 	/*
 	 * Ask for a block big enough that its natural buddy alignment already
@@ -236,6 +256,17 @@ void*mm_mem_alloc_pages(size_t pages){
 	return mm_mem_alloc_align(PAGE_SIZE,pages*PAGE_SIZE);
 }
 
+#if defined(CONFIG_MM_SELFTEST)&&defined(ARCH_VMAP_SHARED)
+/* What kvmalloc() gives is always of single pages, so a free() of it shows. */
+static bool kv_test_pages;
+REGISTER_EARLY_CMDLINE(kv_pages_test){
+	.key="kv_pages_test",
+	.type=cmd_cb_bool,
+	.target.ptr=&kv_test_pages,
+	.val_len=sizeof(kv_test_pages),
+};
+#endif
+
 /*
  * A kexec can leave no run longer than a few pages. Without one the pages are
  * taken one by one and mapped side by side, which a device does not see. Only
@@ -244,6 +275,9 @@ void*mm_mem_alloc_pages(size_t pages){
 void*kvmalloc(size_t size){
 #ifdef ARCH_VMAP_SHARED
 	if(size>PAGE_SIZE&&likely(mm_slab_is_ready())){
+#ifdef CONFIG_MM_SELFTEST
+		if(kv_test_pages||mm_test_no_run(size))return vzalloc(size);
+#endif
 		void*p=mm_slab_alloc_flags(size,0);
 		return likely(p)?p:vzalloc(size);
 	}
