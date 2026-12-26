@@ -12,6 +12,7 @@
 #include<linux/input-event-codes.h>
 #include<signal.h>
 #include<stdio.h>
+#include<stdlib.h>
 #include<string.h>
 #include<unistd.h>
 
@@ -360,6 +361,51 @@ static void test_signal_confirmation(void){
 	system_monitor_model_destroy(&model);
 }
 
+/* The button of that name in a dialog's own window. */
+static lv_obj_t*dialog_button(lv_obj_t*object,const char*name){
+	uint32_t count=object?lv_obj_get_child_count(object):0;
+	if(object&&lv_obj_check_type(object,&lv_label_class)&&
+		!strcmp(lv_label_get_text(object),name)&&
+		lv_obj_check_type(lv_obj_get_parent(object),&lv_button_class))
+		return lv_obj_get_parent(object);
+	for(uint32_t index=0;index<count;index++){
+		lv_obj_t*button=dialog_button(lv_obj_get_child(object,(int32_t)index),name);
+		if(button)return button;
+	}
+	return NULL;
+}
+
+static bool answer_dialog(const lv_display_t*parent,const char*name){
+	for(lv_display_t*display=lv_display_get_next(NULL);display;display=lv_display_get_next(display)){
+		lv_obj_t*button=display==parent?NULL:
+			dialog_button(lv_display_get_screen_active(display),name);
+		if(!button)continue;
+		lv_obj_send_event(button,LV_EVENT_CLICKED,NULL);
+		aux_lv_tick(33);
+		aux_lv_timer_handler();
+		return true;
+	}
+	return false;
+}
+
+/* Takes over memory that was just freed, whichever of these sizes it had, and tells whether anyone writes to it. */
+static bool refresh_leaves_freed_memory(void){
+	enum{SIZES=9,EACH=32};
+	static const unsigned char zero[64+(SIZES-1)*16];
+	unsigned char*blocks[SIZES][EACH];
+	bool clean=true;
+	for(size_t size=0;size<SIZES;size++)
+		for(size_t index=0;index<EACH;index++)
+			if(!(blocks[size][index]=calloc(1,64+size*16)))abort();
+	sysmon_sync_now();
+	for(size_t size=0;size<SIZES;size++)
+		for(size_t index=0;index<EACH;index++){
+			if(memcmp(blocks[size][index],zero,64+size*16))clean=false;
+			else free(blocks[size][index]);
+		}
+	return clean;
+}
+
 static void test_confirmation_refresh_lifecycle(void){
 	static system_monitor_model model;
 	mock_backend_reset();
@@ -544,6 +590,18 @@ static void test_window(void){
 	sysmon_sync_now();
 	check(window_key(KEY_ESC)==AUX_LV_APP_EVENT_NONE&&!model->filter_length&&model->view_count==24,
 		"escape clears the filter");
+	/* An answered dialog is gone, and must not be closed once more. */
+	for(unsigned round=0;round<3;round++){
+		check(window_key(KEY_DELETE)==AUX_LV_APP_EVENT_NONE&&
+			model->confirmation==SYSTEM_MONITOR_CONFIRM_TERM,"ask to terminate again");
+		sysmon_sync_now();
+		check(answer_dialog(display,"Cancel")&&
+			model->confirmation==SYSTEM_MONITOR_CONFIRM_NONE&&!backend.signals,
+			"the dialog's own Cancel answers the question");
+		check(refresh_leaves_freed_memory(),"the refresh does not touch the dialog that is gone");
+		aux_lv_timer_handler();
+		check(window_mock.live_windows==1,"and leaves only the main window");
+	}
 	check(window_key(KEY_DELETE)==AUX_LV_APP_EVENT_NONE&&
 		model->confirmation==SYSTEM_MONITOR_CONFIRM_TERM,
 		"a second terminate request opens a dialog for teardown");

@@ -184,6 +184,8 @@ static void sysmon_dialog_done(
 	void*opaque,aux_lv_dialog_response response,const char*text
 ){
 	(void)opaque,(void)text;
+	/* The dialog is freed by the time it reports its answer. */
+	sysmon_main.dialog=NULL;
 	if(response==AUX_LV_DIALOG_CANCEL)sysmon_dialog_cancel(NULL);
 	else if(response==AUX_LV_DIALOG_ACCEPT)sysmon_dialog_confirm(NULL);
 }
