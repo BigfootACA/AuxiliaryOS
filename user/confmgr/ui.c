@@ -233,11 +233,11 @@ static void focus_changed(lv_event_t*event){
 	sync_ime();
 }
 
-static void dialog_close(void){
+/* Every way out ends here: the buttons, a click beside the dialog, the window's end. */
+static void dialog_deleted(lv_event_t*event){
+	if(lv_event_get_current_target(event)!=confmgr.dialog)return;
 	chooser_cancel();
 	file_close();
-	if(!confmgr.dialog)return;
-	aux_m3_dialog_close(confmgr.dialog);
 	confmgr.dialog=NULL;
 	confmgr.dialog_help=NULL;
 	confmgr.dialog_name=NULL;
@@ -249,6 +249,17 @@ static void dialog_close(void){
 	test_notify("dialog closed");
 	test_render();
 	if(confmgr.dirty&&confmgr.screen)schedule_render();
+}
+
+static void dialog_show(const char*title,const char*text){
+	confmgr.dialog=aux_m3_dialog(NULL,title,text);
+	lv_obj_add_event_cb(confmgr.dialog,dialog_deleted,LV_EVENT_DELETE,NULL);
+}
+
+static void dialog_close(void){
+	chooser_cancel();
+	file_close();
+	aux_m3_dialog_close(confmgr.dialog);
 }
 
 static void dialog_close_clicked(lv_event_t*event){
@@ -689,7 +700,7 @@ static void edit_open(confmgr_node*node){
 	confmgr.dialog_value_kind=kind;
 	copy_text(confmgr.dialog_path,sizeof(confmgr.dialog_path),path);
 	snprintf(title,sizeof(title),"%s %s",_("Edit"),node->name);
-	confmgr.dialog=aux_m3_dialog(NULL,title,NULL);
+	dialog_show(title,NULL);
 	lv_obj_t*content=dialog_content();
 	confmgr.dialog_help=aux_m3_text(content,AUX_M3_TEXT_BODY_SMALL,path);
 	aux_m3_text_set_variant(confmgr.dialog_help);
@@ -727,7 +738,7 @@ static void inspect_open(confmgr_node *node)
 
 	dialog_close();
 	confmgr.dialog_kind = CONFMGR_DIALOG_INSPECT;
-	confmgr.dialog = aux_m3_dialog(NULL, node->name, NULL);
+	dialog_show(node->name, NULL);
 	content = dialog_content();
 	label = aux_m3_text(content, AUX_M3_TEXT_BODY_SMALL, node->path);
 	aux_m3_text_set_variant(label);
@@ -862,7 +873,7 @@ static void add_open(void){
 	dialog_close();
 	confmgr.dialog_kind=CONFMGR_DIALOG_ADD;
 	copy_text(confmgr.dialog_parent,sizeof(confmgr.dialog_parent),parent);
-	confmgr.dialog=aux_m3_dialog(NULL,_("Add key"),NULL);
+	dialog_show(_("Add key"),NULL);
 	lv_obj_t*content=dialog_content();
 	snprintf(help,sizeof(help),"%s %s",_("In"),parent);
 	confmgr.dialog_help=aux_m3_text(content,AUX_M3_TEXT_BODY_SMALL,help);
@@ -924,7 +935,7 @@ static void delete_open(void){
 	dialog_close();
 	confmgr.dialog_kind=CONFMGR_DIALOG_DELETE;
 	copy_text(confmgr.dialog_path,sizeof(confmgr.dialog_path),node->path);
-	confmgr.dialog=aux_m3_dialog(NULL,_("Delete key"),node->path);
+	dialog_show(_("Delete key"),node->path);
 	lv_obj_t*content=dialog_content();
 	confmgr.dialog_help=aux_m3_text(content,AUX_M3_TEXT_BODY_SMALL,_("This cannot be undone."));
 	aux_m3_text_set_variant(confmgr.dialog_help);
@@ -1098,7 +1109,7 @@ static void save_open(void){
 	copy_text(target,sizeof(target),node?node->path:"/");
 	dialog_close();
 	confmgr.dialog_kind=CONFMGR_DIALOG_SAVE;
-	confmgr.dialog=aux_m3_dialog(NULL,_("Save configuration file"),NULL);
+	dialog_show(_("Save configuration file"),NULL);
 	lv_obj_t*content=dialog_content();
 	confmgr.dialog_help=aux_m3_text(content,AUX_M3_TEXT_BODY_SMALL,
 		_("Export a configuration node to a JSON file."));
@@ -1175,8 +1186,7 @@ static void file_open(bool load){
 	else if(confmgr_parent_path(target,sizeof(target),node->path)<0)copy_text(target,sizeof(target),"/");
 	dialog_close();
 	confmgr.dialog_kind=load?CONFMGR_DIALOG_LOAD:CONFMGR_DIALOG_FLUSH;
-	confmgr.dialog=aux_m3_dialog(NULL,
-		load?_("Load configuration file"):_("Flush configuration"),NULL);
+	dialog_show(load?_("Load configuration file"):_("Flush configuration"),NULL);
 	lv_obj_t*content=dialog_content();
 	confmgr.dialog_help=aux_m3_text(content,AUX_M3_TEXT_BODY_SMALL,
 		load?_("Select a JSON file and its destination."):_("Write the persistent store."));
@@ -1221,7 +1231,7 @@ static void menu_item(lv_obj_t*list,const char*icon,const char*title,
 static void menu_open(void){
 	dialog_close();
 	confmgr.dialog_kind=CONFMGR_DIALOG_MENU;
-	confmgr.dialog=aux_m3_dialog(NULL,_("More actions"),NULL);
+	dialog_show(_("More actions"),NULL);
 	lv_obj_t*content=dialog_content();
 	confmgr.dialog_help=aux_m3_text(content,AUX_M3_TEXT_BODY_SMALL,
 		_("Secrets are masked and never exported."));
@@ -1234,7 +1244,8 @@ static void menu_open(void){
 		menu_item(list,LV_SYMBOL_SAVE,_("Save file"),menu_save_clicked);
 		menu_item(list,LV_SYMBOL_TRASH,_("Delete key"),menu_delete_clicked);
 	}else menu_item(list,LV_SYMBOL_SAVE,_("Save file"),menu_save_clicked);
-	menu_item(list,LV_SYMBOL_CLOSE,_("Close"),dialog_close_clicked);
+	lv_obj_t*button=aux_m3_dialog_action(confmgr.dialog,_("Close"));
+	lv_obj_add_event_cb(button,dialog_close_clicked,LV_EVENT_CLICKED,NULL);
 	test_notify("dialog menu");
 	test_render();
 }
@@ -1257,7 +1268,7 @@ static void import_commit(lv_event_t*event){
 static void import_open(void){
 	dialog_close();
 	confmgr.dialog_kind=CONFMGR_DIALOG_IMPORT;
-	confmgr.dialog=aux_m3_dialog(NULL,_("Import configuration"),NULL);
+	dialog_show(_("Import configuration"),NULL);
 	lv_obj_t*content=dialog_content();
 	confmgr.dialog_help=aux_m3_text(content,AUX_M3_TEXT_BODY_SMALL,
 		_("Paste JSON. The configuration tree is replaced."));
@@ -1403,8 +1414,8 @@ void confmgr_ui_destroy(void){
 	file_close();
 	if(confmgr.ime_visible)(void)gui_wm_client_ime_hide(confmgr.socket_path,confmgr.window_id);
 	confmgr.ime_visible=false;
-	if(confmgr.dialog)aux_m3_dialog_close(confmgr.dialog);
-	confmgr.dialog=NULL;
+	confmgr.focused=false;
+	dialog_close();
 	if(confmgr.render_pending)(void)lv_async_call_cancel(render_async,NULL);
 	confmgr.render_pending=false;
 	if(confmgr.poll_timer)lv_timer_delete(confmgr.poll_timer);

@@ -14,6 +14,12 @@
 #define CONFMGR_WINDOW_WIDTH 560U
 #define CONFMGR_WINDOW_HEIGHT 640U
 
+/* The host calls this while the window still stands. */
+static void confmgr_cleanup(void*opaque){
+	(void)opaque;
+	confmgr_ui_destroy();
+}
+
 static void usage(const char*name){
 	printf("Usage: %s [--display INDEX] [--once] [--help]\n",name);
 }
@@ -69,6 +75,7 @@ int main(int argc,char**argv){
 		.domain="confmgr",.title=N_("Config Manager"),
 		.build=confmgr_build,.event=confmgr_event,.present=confmgr_presented,
 		.back=confmgr_back_step,
+		.cleanup=confmgr_cleanup,
 	};
 	shell_prefs prefs;
 	int option,result;

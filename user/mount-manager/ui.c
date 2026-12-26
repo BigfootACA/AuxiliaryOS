@@ -130,12 +130,25 @@ static void mount_manager_show_all_changed(lv_event_t*event){
 	mount_manager_reload(ui);
 }
 
-static void mount_manager_dialog_close(mount_manager_ui*ui){
-	if(!ui->dialog)return;
-	if(ui->pin)lv_textarea_wipe_password(ui->pin);
-	aux_m3_dialog_close(ui->dialog);
+/* Every way out ends here: the buttons, a click beside the dialog, a rebuild. */
+static void mount_manager_dialog_deleted(lv_event_t*event){
+	mount_manager_ui*ui=lv_event_get_user_data(event);
+	if(lv_event_get_current_target(event)!=ui->dialog)return;
 	ui->dialog=NULL,ui->dialog_error=NULL;
 	ui->source=NULL,ui->target=NULL,ui->type=NULL,ui->options=NULL;
+}
+
+static bool mount_manager_dialog_show(
+	mount_manager_ui*ui,const char*title,const char*text
+){
+	if(!(ui->dialog=aux_m3_dialog(ui->screen,title,text)))return false;
+	lv_obj_add_event_cb(ui->dialog,mount_manager_dialog_deleted,LV_EVENT_DELETE,ui);
+	return true;
+}
+
+static void mount_manager_dialog_close(mount_manager_ui*ui){
+	if(ui->pin)lv_textarea_wipe_password(ui->pin);
+	aux_m3_dialog_close(ui->dialog);
 }
 
 static void mount_manager_cancel(lv_event_t*event){
@@ -221,8 +234,10 @@ static void mount_manager_apply(lv_event_t*event){
 	mount_manager_ui*ui=lv_event_get_user_data(event);
 	const char*source=ui->source?lv_textarea_get_text(ui->source):NULL;
 	const char*target=ui->target?lv_textarea_get_text(ui->target):NULL;
-	const char*type=ui->type?lv_dropdown_get_text(ui->type):NULL;
 	const char*options=ui->options?lv_textarea_get_text(ui->options):NULL;
+	char type[MOUNT_MANAGER_FILESYSTEM_MAX]="";
+	/* lv_dropdown_get_text() is only the fixed label, which is not set here. */
+	if(ui->type)lv_dropdown_get_selected_str(ui->type,type,sizeof(type));
 	if(mount_manager_validate(source,target,type)<0){
 		mount_manager_set_dialog_error(ui,_("Enter a device and an absolute target"));
 		return;
@@ -253,7 +268,11 @@ static void mount_manager_mount_dialog(
 		mount_manager_set_status(ui,strerror(ENOMEM));
 		return;
 	}
-	ui->dialog=aux_m3_dialog(ui->screen,_("Add mount"),NULL);
+	if(!mount_manager_dialog_show(ui,_("Add mount"),NULL)){
+		free(filesystems),free(list);
+		mount_manager_set_status(ui,strerror(ENOMEM));
+		return;
+	}
 	field=aux_m3_text_field(ui->dialog,_("Device"),"/dev/…");
 	ui->source=aux_m3_text_field_input(field);
 	lv_textarea_set_text(ui->source,source?source:"");
@@ -331,7 +350,10 @@ static void mount_manager_unmount_clicked(lv_event_t*event){
 		mount_manager_set_status(ui,_("Select a mount point"));
 		return;
 	}
-	ui->dialog=aux_m3_dialog(ui->screen,_("Unmount"),entry->target);
+	if(!mount_manager_dialog_show(ui,_("Unmount"),entry->target)){
+		mount_manager_set_status(ui,strerror(ENOMEM));
+		return;
+	}
 	ui->dialog_error = aux_m3_text(ui->dialog, AUX_M3_TEXT_BODY_SMALL, "");
 	lv_obj_set_style_text_color(ui->dialog_error, aux_m3_scheme_current()->error, 0);
 	lv_obj_set_width(ui->dialog_error, LV_PCT(100));
@@ -360,7 +382,10 @@ static void mount_manager_ramdisk_apply(lv_event_t*event){
 static void mount_manager_ramdisk_dialog(mount_manager_ui*ui){
 	lv_obj_t*field,*button;
 	if(ui->dialog)return;
-	ui->dialog=aux_m3_dialog(ui->screen,_("RAM disk"),NULL);
+	if(!mount_manager_dialog_show(ui,_("RAM disk"),NULL)){
+		mount_manager_set_status(ui,strerror(ENOMEM));
+		return;
+	}
 	field=aux_m3_text_field(ui->dialog,_("Size"),"16M");
 	ui->options=aux_m3_text_field_input(field);
 	lv_textarea_set_text(ui->options,"16M");

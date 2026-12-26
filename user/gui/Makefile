@@ -234,6 +234,9 @@ gui-app-bar-selftest: $(O)/user/gui-app-bar-selftest.elf
 .PHONY: gui-app-bar-selftest
 target-user += $(O)/user/gui-app-bar-selftest.stripped.elf
 
+target-flags-user-gui-tests-app-dialog-selftest.c.o += \
+	$(target-flags-user-gui-tests-app-bar-selftest.c.o)
+
 target-user-gui-focus-selftest += $(O)/user/gui/tests/focus-selftest.c.o
 target-user-gui-focus-selftest += $(O)/user/gui/tests/window-fake.c.o
 target-user-gui-focus-selftest += $(O)/user/libgui.so

@@ -81,7 +81,7 @@ test-programs += android-images-fixtures-test
 test-programs += audiod-selftest
 test-programs += media-session-selftest
 test-programs += vmctl-selftest
-test-applets := apphost-input app-launcher-selftest assistive-selftest \
+test-applets := apphost-input app-dialog-selftest app-launcher-selftest assistive-selftest \
 	abootimg-selftest acpi-selftest adb-peer-test boot-linux-selftest ramdisk-create-selftest \
 	clipboard-selftest pointer-test-selftest \
 	emulated-input-selftest \

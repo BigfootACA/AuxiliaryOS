@@ -268,7 +268,7 @@ VALID_GROUPS="$VALID_GROUPS resqual"
 VALID_GROUPS="$VALID_GROUPS fastboot"
 VALID_GROUPS="$VALID_GROUPS desktop-radio"
 VALID_GROUPS="$VALID_GROUPS ff-car"
-VALID_GROUPS="$VALID_GROUPS recycler file-manager log-viewer"
+VALID_GROUPS="$VALID_GROUPS recycler file-manager log-viewer app-dialog"
 VALID_GROUPS="$VALID_GROUPS usb-accessory"
 VALID_GROUPS="$VALID_GROUPS review-b1-smp1 review-b1-smp4"
 VALID_GROUPS="$VALID_GROUPS review-b1-smp1 review-b1-smp4 uas"
@@ -6862,6 +6862,12 @@ run_case "log-viewer" 1 yes \
 expect_in "log-viewer" "$LOGDIR/log-viewer.log" \
 	'log-viewer selftest: all checks passed' \
 	'the log viewer parser, filters, pager and recycled rows pass'
+
+run_case "app-dialog" 1 yes \
+	"loglevel=6 rdinit=/bin/app-dialog-selftest poweroff_after_test"
+expect_in "app-dialog" "$LOGDIR/app-dialog.log" \
+	'app-dialog selftest: all checks passed' \
+	'application dialogs leave nothing behind when they go by themselves'
 
 run_case "window-manager" 1 yes \
 	"loglevel=6 rdinit=/bin/window-manager-selftest poweroff_after_test"

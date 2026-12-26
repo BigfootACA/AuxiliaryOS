@@ -501,6 +501,28 @@ $(O)/user/ktests/log-viewer-selftest.o:  $(O)/user/ktests/obj/user/log-viewer/te
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
 	@$(call objcopy-applet,log_viewer_selftest_main)
 ktests-aggregates += $(O)/user/ktests/log-viewer-selftest.o
+
+$(O)/user/ktests/app-dialog-selftest.o: \
+	$(O)/user/ktests/obj/user/gui/tests/app-dialog-selftest.c.o \
+	$(O)/user/ktests/obj/user/gui/tests/window-fake.c.o \
+	$(O)/user/ktests/obj/user/acpi/table.c.o \
+	$(O)/user/ktests/obj/user/acpi/bus.c.o \
+	$(O)/user/ktests/obj/user/acpi/ui.c.o \
+	$(O)/user/ktests/obj/user/atomic-write.c.o \
+	$(O)/user/ktests/obj/user/clipboard/model.c.o \
+	$(O)/user/ktests/obj/user/clipboard/store.c.o \
+	$(O)/user/ktests/obj/user/clipboard/ui.c.o \
+	$(O)/user/ktests/obj/user/confmgr/model.c.o \
+	$(O)/user/ktests/obj/user/confmgr/ui.c.o \
+	$(O)/user/ktests/obj/user/mount-manager/model.c.o \
+	$(O)/user/ktests/obj/user/mount-manager/surface.c.o \
+	$(O)/user/ktests/obj/user/mount-manager/ui.c.o \
+	$(O)/user/ktests/obj/user/toolbox/mount_table.c.o
+	@mkdir -p $(@D)
+	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
+	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
+	@$(call objcopy-applet,app_dialog_selftest_main)
+ktests-aggregates += $(O)/user/ktests/app-dialog-selftest.o
 ktests-libs += $(O)/user/libgui.so $(O)/user/liblvgl.so $(O)/user/libconf.so
 
 $(O)/user/ktests/mount-manager-selftest.o:  $(O)/user/ktests/obj/user/mount-manager/tests/selftest.c.o $(O)/user/ktests/obj/user/mount-manager/model.c.o $(O)/user/ktests/obj/user/toolbox/mount_table.c.o

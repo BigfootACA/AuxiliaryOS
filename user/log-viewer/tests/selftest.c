@@ -455,6 +455,24 @@ static void test_window(void){
 	}
 	check(log_viewer_ui_reload(&ui)<0&&strstr(lv_label_get_text(ui.status),"/missing/log"),
 		"a log that cannot be read says so");
+	{
+		const struct window_accessibility_node*control;
+		(void)aux_lv_window_poll(window,250);
+		control=window_fake_accessibility_find(
+			&window_mock,"Control",WINDOW_ACCESSIBILITY_ROLE_BUTTON
+		);
+		check(control!=NULL,"the Control action is read by name");
+		if(control)window_fake_accessibility_action(
+			&window_mock,control->id,WINDOW_ACCESSIBILITY_ACTION_ACTIVATE,0
+		);
+		(void)aux_lv_window_dispatch_input(window);
+		check(ui.control_dialog&&ui.control_field,"the Control action opens its dialog");
+		/* As the host rebuilds the page for a new theme. */
+		lv_obj_clean(screen);
+		check(!ui.control_dialog&&!ui.control_field,
+			"a rebuild leaves no pointer to the dialog it deleted");
+		log_viewer_ui_build(screen,&ui);
+	}
 	log_viewer_ui_destroy(&ui);
 	aux_lv_window_destroy(window);
 	window_fake_fini(&window_mock);

@@ -41,8 +41,6 @@ static void acpi_dialog_cancel(lv_event_t*event){
 	acpi_dialog_close(lv_event_get_user_data(event));
 }
 
-static void acpi_build_rows(acpi_ui*ui);
-
 static void acpi_save_clicked(lv_event_t*event){
 	acpi_ui*ui=lv_event_get_user_data(event);
 	const acpi_table_entry*entry=acpi_selected_entry(ui);
@@ -55,8 +53,9 @@ static void acpi_save_clicked(lv_event_t*event){
 		if(ui->dialog_error)lv_label_set_text(ui->dialog_error,error);
 		return;
 	}
-	acpi_dialog_close(ui);
+	/* path is the text of a field that goes with the dialog. */
 	snprintf(done,sizeof(done),_("Saved %s to %s"),entry->signature,path);
+	acpi_dialog_close(ui);
 	acpi_set_status(ui,done,false);
 }
 
@@ -73,12 +72,13 @@ static void acpi_row_clicked(lv_event_t*event){
 	if(ui->dialog)acpi_dialog_close(ui);
 	snprintf(detail,sizeof(detail),_("%u bytes  ·  revision %u  ·  %s %s"),
 		entry->length,entry->revision,entry->oem_id,entry->oem_table_id);
-	ui->dialog=aux_m3_dialog(ui->screen,entry->signature,detail);
+	aux_m3_hold(&ui->dialog,aux_m3_dialog(ui->screen,entry->signature,detail));
 	snprintf(suggestion,sizeof(suggestion),"/tmp/%s.aml",entry->signature);
 	field=aux_m3_text_field(ui->dialog,_("Save to"),suggestion);
-	ui->dialog_path=field;
+	aux_m3_hold(&ui->dialog_path,field);
 	lv_textarea_set_text(aux_m3_text_field_input(field),suggestion);
-	ui->dialog_error=aux_m3_text(ui->dialog,AUX_M3_TEXT_BODY_SMALL,"");
+	aux_m3_hold(&ui->dialog_error,
+		aux_m3_text(ui->dialog,AUX_M3_TEXT_BODY_SMALL,""));
 	lv_obj_set_style_text_color(ui->dialog_error,aux_m3_scheme_current()->error,0);
 	button=aux_m3_dialog_action(ui->dialog,_("Cancel"));
 	lv_obj_add_event_cb(button,acpi_dialog_cancel,LV_EVENT_CLICKED,ui);
@@ -86,7 +86,7 @@ static void acpi_row_clicked(lv_event_t*event){
 	lv_obj_add_event_cb(button,acpi_save_clicked,LV_EVENT_CLICKED,ui);
 }
 
-static void acpi_build_rows(acpi_ui*ui){
+void acpi_ui_show(acpi_ui*ui){
 	acpi_clear_rows(ui);
 	if(!ui->count){
 		char text[96];
@@ -134,7 +134,7 @@ static void acpi_reload(acpi_ui*ui){
 	int error;
 	if(acpi_tables_scan(ACPI_TABLE_DIR,ui->entries,ACPI_ENTRY_MAX,
 		&ui->count,&ui->rejected)==0){
-		acpi_build_rows(ui);
+		acpi_ui_show(ui);
 		return;
 	}
 	error=errno;
@@ -184,10 +184,10 @@ void acpi_ui_build(lv_obj_t*screen,void*opaque){
 	lv_obj_set_size(footer,LV_PCT(100),LV_SIZE_CONTENT);
 	lv_obj_set_style_pad_hor(footer,aux_m3_dp(16),0);
 	lv_obj_set_style_pad_ver(footer,aux_m3_dp(8),0);
-	ui->status=aux_m3_text(footer,AUX_M3_TEXT_LABEL,"");
+	aux_m3_hold(&ui->status,aux_m3_text(footer,AUX_M3_TEXT_LABEL,""));
 	aux_m3_text_set_variant(ui->status);
 	page=aux_m3_page(screen);
-	ui->list=aux_m3_list(page);
+	aux_m3_hold(&ui->list,aux_m3_list(page));
 	lv_obj_set_width(ui->list,LV_PCT(100));
 	acpi_reload(ui);
 }

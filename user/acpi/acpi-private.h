@@ -33,6 +33,8 @@ struct acpi_ui{
 extern void acpi_ui_init(acpi_ui*ui);
 extern void acpi_ui_destroy(acpi_ui*ui);
 extern void acpi_ui_build(lv_obj_t*screen,void*opaque);
+/* Lists the entries there are, one row each. */
+extern void acpi_ui_show(acpi_ui*ui);
 extern int acpi_ui_event(const struct window_event*event,void*opaque);
 
 #endif

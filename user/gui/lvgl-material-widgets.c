@@ -2338,6 +2338,23 @@ void aux_m3_dialog_close(lv_obj_t *dialog)
 		lv_msgbox_close(dialog);
 }
 
+static void aux_m3_held_deleted(lv_event_t *event)
+{
+	lv_obj_t **slot = lv_event_get_user_data(event);
+
+	/* The slot may hold a newer object by now. */
+	if (*slot == lv_event_get_current_target(event))
+		*slot = NULL;
+}
+
+lv_obj_t *aux_m3_hold(lv_obj_t **slot, lv_obj_t *object)
+{
+	*slot = object;
+	if (object)
+		lv_obj_add_event_cb(object, aux_m3_held_deleted, LV_EVENT_DELETE, slot);
+	return object;
+}
+
 /* ---- Floating Action Button & Progress Indicators ---- */
 
 lv_obj_t *aux_m3_fab(lv_obj_t *parent, const char *icon, const char *label)

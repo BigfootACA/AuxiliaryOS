@@ -147,9 +147,7 @@ static void clipboard_rebuild(clipboard_ui*ui){
 static void clipboard_dialog_save(lv_event_t*event);
 
 static void clipboard_dialog_close(clipboard_ui*ui){
-	if(!ui->dialog)return;
 	aux_m3_dialog_close(ui->dialog);
-	ui->dialog=NULL,ui->dialog_text=NULL,ui->dialog_error=NULL;
 	ui->edit_index=CLIPBOARD_SELECTED_NONE;
 }
 
@@ -163,15 +161,15 @@ static void clipboard_open_editor(
 	lv_obj_t*field,*button;
 	if(ui->dialog)return;
 	ui->edit_index=edit_index;
-	ui->dialog = aux_m3_dialog(ui->screen, title, NULL);
+	aux_m3_hold(&ui->dialog, aux_m3_dialog(ui->screen, title, NULL));
 	field = aux_m3_text_field(ui->dialog, _("Text"), "");
-	ui->dialog_text = aux_m3_text_field_input(field);
+	aux_m3_hold(&ui->dialog_text, aux_m3_text_field_input(field));
 	lv_textarea_set_one_line(ui->dialog_text, false);
 	lv_obj_set_height(ui->dialog_text, aux_m3_dp(96));
 	if (initial)
 		lv_textarea_set_text(ui->dialog_text, initial);
 	lv_group_focus_obj(ui->dialog_text);
-	ui->dialog_error = aux_m3_text(ui->dialog, AUX_M3_TEXT_BODY_SMALL, "");
+	aux_m3_hold(&ui->dialog_error, aux_m3_text(ui->dialog, AUX_M3_TEXT_BODY_SMALL, ""));
 	lv_obj_set_style_text_color(ui->dialog_error, aux_m3_scheme_current()->error, 0);
 	lv_obj_set_width(ui->dialog_error, LV_PCT(100));
 	lv_label_set_long_mode(ui->dialog_error, LV_LABEL_LONG_WRAP);
@@ -361,7 +359,7 @@ void clipboard_ui_build(lv_obj_t*screen,void*opaque){
 	lv_obj_add_event_cb(button,clipboard_reload_clicked,LV_EVENT_CLICKED,ui);
 	const aux_m3_scheme *scheme = aux_m3_scheme_current();
 
-	ui->status = aux_m3_text(screen, AUX_M3_TEXT_BODY_SMALL, "");
+	aux_m3_hold(&ui->status, aux_m3_text(screen, AUX_M3_TEXT_BODY_SMALL, ""));
 	aux_m3_text_set_variant(ui->status);
 	lv_obj_set_width(ui->status, LV_PCT(100));
 	lv_obj_set_style_bg_color(ui->status, scheme->surface_container_low, 0);
@@ -373,7 +371,7 @@ void clipboard_ui_build(lv_obj_t*screen,void*opaque){
 	lv_obj_set_style_pad_ver(ui->status, aux_m3_dp(8), 0);
 	page = aux_m3_page(screen);
 	lv_obj_set_flex_grow(page, 1);
-	ui->list = aux_m3_list(page);
+	aux_m3_hold(&ui->list, aux_m3_list(page));
 	lv_obj_set_width(ui->list, LV_PCT(100));
 	footer = lv_obj_create(screen);
 	lv_obj_remove_style_all(footer);

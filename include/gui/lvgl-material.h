@@ -274,6 +274,12 @@ extern lv_obj_t*aux_m3_dialog(lv_obj_t*parent,const char*title,const char*text);
 /* A text button at the end of the dialog's action row. */
 extern lv_obj_t*aux_m3_dialog_action(lv_obj_t*dialog,const char*label);
 extern void aux_m3_dialog_close(lv_obj_t*dialog);
+/*
+ * Keeps object in *slot until it is deleted, which clears the slot: a click
+ * beside a dialog, a rebuild of the screen and the window's end all delete
+ * objects the application did not. The slot must live as long as the object.
+ */
+extern lv_obj_t *aux_m3_hold(lv_obj_t **slot, lv_obj_t *object);
 /* Dismisses the topmost open overflow menu, dropdown, modal sheet, or dialog. */
 extern bool aux_m3_handle_back(lv_display_t *display);
 extern bool aux_m3_overlay_open(lv_display_t *display);

@@ -275,9 +275,7 @@ static void log_viewer_chip_clicked(lv_event_t*event){
 }
 
 static void log_viewer_control_close(log_viewer_ui*ui){
-	if(!ui->control_dialog)return;
 	aux_m3_dialog_close(ui->control_dialog);
-	ui->control_dialog=NULL,ui->control_field=NULL;
 }
 
 static void log_viewer_control_cancel(lv_event_t*event){
@@ -312,9 +310,11 @@ static void log_viewer_control_clicked(lv_event_t*event){
 	lv_obj_t*apply,*cancel;
 	char text[32];
 	if(ui->control_dialog)return;
-	ui->control_dialog=aux_m3_dialog(ui->screen,_("Control"),NULL);
+	if(!aux_m3_hold(&ui->control_dialog,
+		aux_m3_dialog(ui->screen,_("Control"),NULL)))return;
 	snprintf(text,sizeof(text),"%zu",ui->per_page);
-	ui->control_field=aux_m3_text_field(ui->control_dialog,_("Lines per page"),text);
+	aux_m3_hold(&ui->control_field,
+		aux_m3_text_field(ui->control_dialog,_("Lines per page"),text));
 	if(ui->control_field)lv_textarea_set_text(
 		aux_m3_text_field_input(ui->control_field),text
 	);
