@@ -3048,7 +3048,8 @@ int filesystem_umount2(file*at,unsigned flags){
 		at->fs->drv->fs_abort(at->fs);
 	}
 	if(flags&MNT_DETACH){
-		if((r=mount_pin_file(at,base,force,&guard))!=0){
+		/* A lazy unmount does not fail over a rename: it waits, killably, for it to end. */
+		if((r=mount_pin_file(at,base,true,&guard))!=0){
 			ns_put(&ns->ns);
 			return r;
 		}

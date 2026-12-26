@@ -128,6 +128,34 @@ static void backing_case(void){
 	unlink(BACK "/y");
 }
 
+/* A lazy unmount waits for the rename, and with force cuts the connection first. */
+static void detach_case(bool force){
+	peer p;
+	char byte;
+	int status=0;
+	if(!peer_start(&p,true)){check(false,"mount a server which never answers a rename");return;}
+	const pid_t child=renamer();
+	check(child>0&&read(p.entered,&byte,1)==1,"the server has the rename");
+	const pid_t lazy=fork();
+	if(!lazy)_exit(umount2(MNT,MNT_DETACH|(force?MNT_FORCE:0))?errno:0);
+	if(force)check(ends(lazy,NULL),"a forced lazy unmount cuts the connection and detaches");
+	else{
+		check(others_work(),"renames and mounts elsewhere go on meanwhile");
+		struct pollfd waiting={.fd=lazy>0?pidfd_open(lazy,0):-1,.events=POLLIN};
+		check(waiting.fd>=0&&!poll(&waiting,1,0),"a lazy unmount waits for the rename");
+		if(waiting.fd>=0)close(waiting.fd);
+		check(!kill(p.pid,SIGKILL),"kill the server");
+		check(ends(lazy,NULL),"and detaches once the rename is over");
+	}
+	(void)ends(child,&status);
+	check(WIFEXITED(status)&&WEXITSTATUS(status),"the rename ends in an error");
+	if(force)(void)kill(p.pid,SIGKILL);
+	int gone=0;
+	(void)ends(p.pid,&gone);
+	check(umount(MNT)<0&&errno==EINVAL,"nothing is mounted there any more");
+	close(p.entered);close(p.never);
+}
+
 static void stuck_case(bool force){
 	peer p;
 	char byte;
@@ -200,6 +228,8 @@ void test_mount_lock(void){
 	backing_case();
 	stuck_case(false);
 	stuck_case(true);
+	detach_case(false);
+	detach_case(true);
 	(void)umount(LOCAL);(void)umount(BACK);
 	rmdir(MNT);rmdir(BACK);rmdir(LOCAL);rmdir(SPARE);rmdir(ROOT);
 }
