@@ -469,6 +469,11 @@ int wm_test_scene_shell(unsigned output){
 		if(before==after)break;
 	}
 	if(!scene_ipc_stale_at("activate",gui_wm_client_activate(path,old.id,old.birth))){step="reject stale activate";goto out;}
+	/* The shell itself, by the Scene from before there was a window. */
+	if(!scene_ipc_stale_at("activate by an old Scene",gui_wm_client_activate_seen(path,shell_info.id,1))){
+		step="reject the keys by an old Scene";
+		goto out;
+	}
 	if(!scene_ipc_stale_at("close",gui_wm_client_close(path,old.id,old.birth))){step="reject stale close";goto out;}
 	if(!scene_ipc_stale_at("snapshot",gui_wm_client_snapshot(path,old.id,old.birth,1,1,pixels,sizeof(pixels),NULL))){step="reject stale snapshot";goto out;}
 	if(!scene_bound(path,replacement.id,replacement.birth,true,&after)||before!=after){step="preserve replacement";goto out;}

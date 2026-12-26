@@ -235,6 +235,31 @@ int wm_scene_open(wm_state*state){
 	return state->scene_property<0?-1:0;
 }
 
+/* Whether a window is up in latest that was not in old. */
+static bool scene_shows(const wm_scene*old,const wm_scene*latest){
+	for(size_t i=0;i<latest->count;i++){
+		const wm_scene_task*task=&latest->tasks[i];
+		bool was=false;
+		if(!task->visible)continue;
+		for(size_t j=0;j<old->count&&!was;j++)
+			was=old->tasks[j].visible&&old->tasks[j].id==task->id&&old->tasks[j].birth==task->birth;
+		if(!was)return true;
+	}
+	return false;
+}
+
+int wm_scene_known(wm_state*state,uint64_t rev){
+	if(!state->scene){errno=EAGAIN;return -1;}
+	if(rev<state->scene_shown_rev||rev>state->scene_rev)goto stale;
+	/* One that came up a moment ago need not be in the Scene yet. */
+	memset(state->scene+1,0,sizeof(*state->scene));
+	if(scene_collect(state,state->scene+1)<0)return -1;
+	if(!scene_shows(state->scene,state->scene+1))return 0;
+stale:
+	errno=ESTALE;
+	return -1;
+}
+
 int wm_scene_publish(wm_state*state){
 	wm_scene*scene;
 	ipcbus_writer writer;
@@ -257,8 +282,9 @@ int wm_scene_publish(wm_state*state){
 	ipcbus_writer_fini(&writer);
 	if(error){errno=error;return -1;}
 	if(scene->lock_pending!=state->scene->lock_pending)state->changes|=WM_CHANGE_LOCK;
-	memcpy(state->scene,scene,sizeof(*scene));
 	state->scene_rev++;
+	if(scene_shows(state->scene,scene))state->scene_shown_rev=state->scene_rev;
+	memcpy(state->scene,scene,sizeof(*scene));
 	state->scene_dirty=false;
 	state->changes|=WM_CHANGE_SCENE;
 	return 0;

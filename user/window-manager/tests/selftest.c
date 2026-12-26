@@ -7960,6 +7960,90 @@ static void test_kiosk_armed(void){
 	ipcbus_destroy(state.bus);
 }
 
+/* As the shell asks for the keys, having seen the Scene at rev. */
+static int32_t wm_test_take_keys(wm_state*state,const ipcbus_message*shell,uint32_t id,int64_t rev){
+	ipcbus_message message=*shell;
+	ipcbus_writer args;
+	const void*data;
+	size_t length;
+	int32_t status=-EIO;
+	ipcbus_writer_init(&args,NULL,0);
+	ipcbus_write_map_begin(&args);
+	wm_test_put_int(&args,"id",id);
+	wm_test_put_int(&args,"rev",rev);
+	ipcbus_write_map_end(&args);
+	if(ipcbus_writer_finish(&args,&data,&length)==0){
+		message.value=ipcbus_view_root(data,length,NULL);
+		status=wm_on_activate(-1,NULL,&message,state);
+	}
+	ipcbus_writer_fini(&args);
+	return status;
+}
+
+/* The shell takes the keys while no application is up, by a Scene that may be behind. */
+static void test_keys_of_new_window(void){
+	static wm_state state;
+	static wm_action_mock mock;
+	const uint32_t client=11,shell_id=7;
+	const ipcbus_message shell={
+		.uid=952,.gid=WINDOW_GUI_CLIENT_GID,.tgid=getpid(),.bus=5,.role=AUX_ROLE_SERVICE,
+	};
+	int64_t seen;
+	wm_mock_state_init(&state,&mock);
+	if((state.bus=ipcbus_create())<0)abort();
+	snprintf(state.bus_path,sizeof(state.bus_path),"/test/wm-keys");
+	state.changed_channel=state.workarea_property=state.activity_property=state.ime_property=-1;
+	state.safe_area_property=state.navigation_property=state.output_event_subscription=-1;
+	state.output_width=800,state.output_height=600;
+	state.manager.caps.features|=WINDOW_FEATURE_DESKTOPS;
+	state.trust=(wm_trust){
+		.shell_id=shell_id,.shell_birth=1,.shell_uid=shell.uid,.shell_gid=shell.gid,
+		.shell_tgid=shell.tgid,.shell_bus=shell.bus,
+		.shell_fd=pidfd_open(getpid(),0),.supervisor_fd=pidfd_open(getpid(),0),.touchpad_fd=-1,
+	};
+	state.shell_window_id=shell_id,state.shell_window_birth=1;
+	state.shell_window_role=WINDOW_ROLE_SHELL,state.shell_window_shown=true;
+	wm_test_window_fixture=true;
+	wm_test_window_count=2;
+	wm_test_windows[0]=(gui_window_manager_window){
+		.id=client,.birth=1,.owner_uid=1000,.width=800,.height=600,.desktop_id=1,
+	};
+	wm_test_windows[1]=(gui_window_manager_window){
+		.id=shell_id,.birth=1,.flags=WINDOW_STATE_VISIBLE,.role=WINDOW_ROLE_SHELL,.title="Desktop Shell",
+		.owner_uid=shell.uid,.owner_pid=getpid(),.owner_tgid=shell.tgid,.owner_bus=shell.bus,
+		.width=800,.height=600,.desktop_id=1,
+	};
+	wm_test_focused_id=0;
+	check_named(wm_scene_open(&state)==0&&wm_scene_publish(&state)==0,"a Scene with no application up");
+	seen=(int64_t)state.scene_rev;
+	check_named(wm_test_take_keys(&state,&shell,shell_id,seen)==0&&wm_test_focused_id==shell_id,
+		"the shell takes the keys while no application is up");
+	wm_test_windows[0].flags=WINDOW_STATE_VISIBLE;
+	wm_test_focused_id=client;
+	check_named(wm_test_take_keys(&state,&shell,shell_id,seen)==-ESTALE&&wm_test_focused_id==client,
+		"an application that came up keeps them before the Scene tells of it");
+	state.scene_dirty=true;
+	check_named(wm_scene_publish(&state)==0&&(int64_t)state.scene_rev>seen&&
+		wm_test_take_keys(&state,&shell,shell_id,seen)==-ESTALE&&wm_test_focused_id==client,
+		"and after, from a shell that has not seen that Scene");
+	check_named(wm_test_take_keys(&state,&shell,shell_id,(int64_t)state.scene_rev+1)==-ESTALE,
+		"nor does the Scene of another manager count");
+	check_named(wm_test_take_keys(&state,&shell,shell_id,0)==-EINVAL,"no Scene is without a number");
+	check_named(wm_test_take_keys(&state,&shell,shell_id,(int64_t)state.scene_rev)==0&&
+		wm_test_focused_id==shell_id,"a shell that saw the application and was left to takes them");
+	wm_test_windows[0].flags=0;
+	state.scene_dirty=true;
+	seen=(int64_t)state.scene_rev;
+	wm_test_focused_id=0;
+	check_named(wm_scene_publish(&state)==0&&(int64_t)state.scene_rev>seen&&
+		wm_test_take_keys(&state,&shell,shell_id,seen)==0&&wm_test_focused_id==shell_id,
+		"one that went since is no reason to wait");
+	close(state.trust.shell_fd);close(state.trust.supervisor_fd);
+	free(state.scene);
+	wm_test_window_fixture=false;
+	ipcbus_destroy(state.bus);
+}
+
 static void test_output_lock(void){
 	static wm_state state;
 	static wm_action_mock mock;
@@ -8992,6 +9076,7 @@ int main(int argc,char**argv){
 	test_supervisor_identity();
 	test_system_windows();
 	test_shell_trust();
+	test_keys_of_new_window();
 	test_output_lock();
 	test_kiosk_armed();
 	test_system_chrome();

@@ -210,6 +210,19 @@ int gui_wm_client_activate(const char*path,uint32_t window_id,uint64_t birth){
 	return wm_call_target(path,"Activate",window_id,birth,NULL);
 }
 
+int gui_wm_client_activate_seen(const char*path,uint32_t window_id,uint64_t rev){
+	ipcbus_writer writer;
+	if(!rev||rev>INT64_MAX){errno=EINVAL;return -1;}
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"id");
+	ipcbus_write_int(&writer,window_id);
+	ipcbus_write_key(&writer,"rev");
+	ipcbus_write_int(&writer,(int64_t)rev);
+	ipcbus_write_map_end(&writer);
+	return wm_call(path,"Activate",&writer,NULL,WM_CLIENT_ACTION_TIMEOUT_MS);
+}
+
 int gui_wm_client_focus(const char*path,uint32_t window_id){
 	return wm_call_window(path,"FocusWindow",window_id,NULL);
 }

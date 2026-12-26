@@ -14972,7 +14972,8 @@ static int shell_scene_has_window(shell_state*state){
 }
 
 static void shell_retry_keyboard_focus(shell_state*state){
-	if(!state->keyboard_focus_retries)fprintf(stderr,"desktop-shell: keyboard focus: %s\n",strerror(errno));
+	if(!state->keyboard_focus_retries&&errno!=ESTALE)
+		fprintf(stderr,"desktop-shell: keyboard focus: %s\n",strerror(errno));
 	if(state->keyboard_focus_retries<SHELL_FOCUS_RETRIES)
 		state->keyboard_focus_retry_ms=shell_now_ms()+(SHELL_FOCUS_RETRY_MS<<state->keyboard_focus_retries++);
 }
@@ -15044,7 +15045,11 @@ static void shell_update_keyboard_focus(shell_state*state){
 	state->keyboard_focus_input_ms=state->last_input_ms;
 	up=state->keyboard_focus_returned?0:shell_scene_has_window(state);
 	if(up>0)return;
-	if(up<0||gui_wm_client_activate(state->wm_path,aux_lv_window_id(state->window),0)<0){
+	if(up<0||(state->wm_scene_rev>0?
+		gui_wm_client_activate_seen(state->wm_path,aux_lv_window_id(state->window),(uint64_t)state->wm_scene_rev):
+		gui_wm_client_activate(state->wm_path,aux_lv_window_id(state->window),0))<0){
+		/* An application came up just now: the keys are its own, whatever the user left before it. */
+		if(errno==ESTALE)state->keyboard_focus_returned=false;
 		shell_retry_keyboard_focus(state);
 		return;
 	}

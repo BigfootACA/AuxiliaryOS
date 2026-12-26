@@ -636,7 +636,8 @@ struct wm_state{
 	wm_trust trust;
 	wm_scene*scene;
 	int scene_property;
-	uint64_t scene_epoch,scene_rev;
+	/* scene_shown_rev: the last one to tell of another window that is up. */
+	uint64_t scene_epoch,scene_rev,scene_shown_rev;
 	bool scene_dirty;
 	/* The opening step in progress, which names the failure when it ends. */
 	const char*open_step;
@@ -1019,6 +1020,8 @@ extern bool wm_list_window(wm_state*state,const gui_window_manager_window*window
 extern bool wm_scene_task_window(const wm_state*state,const gui_window_manager_window*window);
 extern int wm_scene_open(wm_state*state);
 extern int wm_scene_publish(wm_state*state);
+/* 0 if the Scene at rev tells of every window that is up, -1 and ESTALE if one has come up since. */
+extern int wm_scene_known(wm_state*state,uint64_t rev);
 extern void wm_trust_init(wm_state*state);
 extern int wm_trust_delegate(wm_state*state,pid_t session);
 extern bool wm_trust_supervisor_identity(const wm_trust*trust,const ipcbus_message*message,bool in_session);

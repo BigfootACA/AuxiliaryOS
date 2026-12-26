@@ -28,6 +28,8 @@ extern int gui_wm_client_scene_tasks(
 extern int gui_wm_client_lock_pending(const char*path,bool*pending);
 extern int gui_wm_client_attach_shell(const char*path,uint32_t id,uint64_t birth);
 extern int gui_wm_client_activate(const char*path,uint32_t window_id,uint64_t birth);
+/* The same for a caller that went by the Scene at rev: -1 and ESTALE if a window came up since. */
+extern int gui_wm_client_activate_seen(const char*path,uint32_t window_id,uint64_t rev);
 extern int gui_wm_client_close(const char*path,uint32_t window_id,uint64_t birth);
 /* As a user closes it: a visible window whose application asked for it is asked first. */
 extern int gui_wm_client_request_close(const char*path,uint32_t window_id,uint64_t birth);

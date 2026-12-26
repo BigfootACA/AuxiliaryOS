@@ -6034,6 +6034,8 @@ int32_t wm_on_activate(int bus,ipcbus_call*call,const ipcbus_message*message,voi
 	wm_state*state=userdata;
 	gui_window_manager_window window;
 	bool shell=wm_trust_shell(state,message);
+	ipcbus_view seen=ipcbus_view_get(message->value,"rev");
+	int64_t rev=0;
 	uint32_t id;
 	(void)bus;
 	if(wm_bus_window(message,&id)<0)return wm_bus_error(call,errno);
@@ -6043,6 +6045,9 @@ int32_t wm_on_activate(int bus,ipcbus_call*call,const ipcbus_message*message,voi
 	if(!wm_kiosk_allows_window(state,id))return wm_bus_error(call,EPERM);
 	if(wm_user_target(state,message,id,shell,&window)<0)return wm_bus_error(call,errno);
 	if(!shell&&!wm_owned_foreground(state,message,&window))return wm_bus_error(call,EPERM);
+	/* The caller went by the Scene at rev: a window that came up since keeps the focus. */
+	if(seen.at&&(!ipcbus_view_int(seen,&rev)||rev<=0))return wm_bus_error(call,EINVAL);
+	if(rev&&wm_scene_known(state,(uint64_t)rev)<0)return wm_bus_error(call,errno);
 	/* The shell's choice of a window is the user's. */
 	return wm_bring_window(state,window,shell)<0?wm_bus_error(call,errno):0;
 }
@@ -8209,9 +8214,12 @@ static int32_t wm_bus_dispatch(int bus,ipcbus_call*call,const ipcbus_message*mes
 	if(!(method->callback==wm_on_ime_hide&&ipcbus_view_is_null(message->value))){
 		if(method->fields){
 			size_t count=ipcbus_view_count(message->value);
-			bool optional=method->callback==wm_on_activate||method->callback==wm_on_minimize;
+			bool activate=method->callback==wm_on_activate;
+			bool optional=(activate||method->callback==wm_on_minimize)&&
+				ipcbus_view_get(message->value,"birth").at;
+			if(activate&&ipcbus_view_get(message->value,"rev").at)optional=true;
 			if(ipcbus_view_type(message->value)!=IPCBUS_TYPE_MAP||
-				(count!=method->fields&&!(optional&&count==2&&ipcbus_view_get(message->value,"birth").at)))
+				(count!=method->fields&&!(optional&&count==2)))
 				return wm_bus_error(call,EINVAL);
 		}else if(!ipcbus_view_is_null(message->value))return wm_bus_error(call,EINVAL);
 	}
