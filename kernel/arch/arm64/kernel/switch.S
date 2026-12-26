@@ -66,13 +66,16 @@ DECL_ASM_FUNC(arch_task_switch)
 	 * call. The temporary pair also keeps the AAPCS64 stack alignment.
 	 */
 	ldr x9, [x1, #CTX_OFF_SP]
-	mov sp, x9
-	// the limit goes with the stack, so the C code below is checked already
-	mrs x9, tpidr_el1
-	cbz x9, 1f
-	ldr x10, [x9, #CPU_OFF_STACK_NEXT_LIMIT]
-	str x10, [x9, #CPU_OFF_STACK_LIMIT]
-1:	ldr x9, [x1, #CTX_OFF_X(30)]
+	// no limit is right for both stacks: an SError here is checked against none
+	mrs x10, tpidr_el1
+	cbz x10, 1f
+	str xzr, [x10, #CPU_OFF_STACK_LIMIT]
+1:	mov sp, x9
+	// and the C code below against that of the new one
+	cbz x10, 2f
+	ldr x9, [x10, #CPU_OFF_STACK_NEXT_LIMIT]
+	str x9, [x10, #CPU_OFF_STACK_LIMIT]
+2:	ldr x9, [x1, #CTX_OFF_X(30)]
 	stp x1, x9, [sp, #-16]!
 	mov x0, x3
 	bl sched_post_switch
