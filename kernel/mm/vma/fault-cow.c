@@ -311,12 +311,19 @@ static int populate_page_storage_locked(mm_struct*mm,vm_area*a,uintn_t addr,file
 	 * whatever the I-cache still held.
 	 */
 	if(has_bit(a->prot,VM_EXEC))cache_inv_ins(dst,PAGE_SIZE);
+	/*
+	 * No TLB holds an entry that was invalid, and the table writer orders
+	 * the new one, so only replacing a live one needs a flush. mm->lock is
+	 * held, and whoever cleared an entry under it flushed before letting go.
+	 */
+	uint8_t level;
+	bool live=mmu_lookup_map_in(mm->root,va,&level)!=NULL;
 	r=mmu_map_virt_to_phy(
 		mm->root,va,page_to_phys(p),PAGE_SIZE,
 		prot_to_type(a->prot),prot_to_flags(a->prot)
 	);
 	if(unlikely(r!=0))goto free;
-	arch_flush_tlb_after_map(va);
+	if(live)arch_flush_tlb_after_map(va);
 	page_owner_set(p,mm,va);
 	if (a->backing && has_bit(a->flags, VM_PRIVATE) &&
 	    has_bit(a->prot, VM_WRITE))
@@ -442,7 +449,7 @@ static int finish_filemap_fault_locked(
 	int r=mmu_map_virt_to_phy(mm->root,va,page_to_phys(f),PAGE_SIZE,
 		prot_to_type(a->prot),shared?prot_to_flags(a->prot):prot_to_ro_flags(a->prot));
 	if(r){folio_put(f);return r;}
-	arch_flush_tlb_after_map(va);
+	if(d)arch_flush_tlb_after_map(va);
 	mm_mapped_pages_add_area(mm,a,1);
 	if(!shared){
 		a->flags|=VM_COW;
