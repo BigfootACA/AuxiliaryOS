@@ -13,6 +13,8 @@ typedef struct dma_stream_mapping{
 	size_t size,span,mapped,unmapped;
 	dma_direction direction;
 	dma_iommu_batch*reservation;
+	/* The bounce page of a mapping that would not go away. */
+	dma_bounce*bounce;
 	unsigned active;
 	bool busy,retiring,synced;
 }dma_stream_mapping;
@@ -102,7 +104,24 @@ int dma_stream_check_coverage(bool(*covered)(device*,void*),void*context){
 	return r;
 }
 
-static int stream_retire(dma_stream_mapping*m){
+#ifdef CONFIG_SELFTEST
+unsigned int dma_stream_test_syncs;
+#endif
+
+/* Once: the owner writes to its buffer after this. */
+static void stream_sync_for_owner(dma_stream_mapping*m){
+	if(!m->synced)return;
+	dma_for_cpu(m->dev,m->cpu,m->size,m->direction);
+	m->synced=false;
+#ifdef CONFIG_SELFTEST
+	if(m->dev==dma_test_watched)
+		__atomic_add_fetch(&dma_stream_test_syncs,1,__ATOMIC_RELAXED);
+#endif
+}
+
+/* The bounce page, if one is passed in, goes back or stays with the mapping. */
+static int stream_retire(dma_stream_mapping*m,dma_bounce*bounce){
+	static bool warned;
 	dma_iommu_batch*reservation;
 	size_t remaining,done;
 	int r=0;
@@ -116,14 +135,23 @@ static int stream_retire(dma_stream_mapping*m){
 		m->unmapped+=done;
 	}
 	if(r){
+		/* The buffer goes back to its owner although the device may still
+		 * reach it. Only a page of this layer's own can be held back. */
+		stream_sync_for_owner(m);
+		if(bounce)dma_bounce_copy_back(bounce,m->direction);
+		if(!__atomic_exchange_n(&warned,true,__ATOMIC_RELAXED))
+			log_warn("streaming mapping of %s retained: the device may still reach it",
+				m->dev?m->dev->id:"unknown");
 		flags=spinlock_lock_irqsave(&stream_lock);
+		if(bounce)m->bounce=bounce;
 		m->retiring=true;
 		m->busy=false;
 		spinlock_unlock_irqrestore(&stream_lock,flags);
 		return r;
 	}
 	/* iommu_unmap_device completes its TLB invalidation before releasing space. */
-	if(m->synced)dma_for_cpu(m->dev,m->cpu,m->size,m->direction);
+	stream_sync_for_owner(m);
+	if(bounce)dma_bounce_finish(bounce,m->direction);
 	/* The address may be given out again at once: do not be found there. */
 	flags=spinlock_lock_irqsave(&stream_lock);
 	reservation=m->reservation;
@@ -134,12 +162,16 @@ static int stream_retire(dma_stream_mapping*m){
 	dma_iommu_unreserve(reservation);
 	flags=spinlock_lock_irqsave(&stream_lock);
 	avl_erase(&streams,&m->node);
+	bounce=m->bounce;
 	spinlock_unlock_irqrestore(&stream_lock,flags);
+	/* Its data went back when the mapping was first retained. */
+	if(bounce)dma_bounce_free(bounce);
 	free(m);
 	return 0;
 }
 
-dma_addr_t dma_stream_map(device*dev,void*cpu,uint64_t physical,size_t size,dma_direction direction){
+dma_addr_t dma_stream_map(device*dev,void*cpu,uint64_t physical,size_t size,
+	dma_direction direction,dma_bounce**bounce){
 	dma_stream_mapping*m;
 	dma_sg*sg;
 	dma_iommu_batch*reservation;
@@ -197,12 +229,14 @@ dma_addr_t dma_stream_map(device*dev,void*cpu,uint64_t physical,size_t size,dma_
 	return iova+offset;
 fail:
 	free(sg);
-	if(stream_retire(m))log_warn("streaming map rollback retained for %s",dev?dev->id:"unknown");
+	(void)stream_retire(m,bounce?*bounce:NULL);
+	if(bounce)*bounce=NULL;
 	SETERR(r);
 	return UINT64_MAX;
 }
 
-bool dma_stream_unmap(device*dev,dma_addr_t address,size_t size,dma_direction direction){
+dma_unmap_state dma_stream_unmap(device*dev,dma_addr_t address,size_t size,
+	dma_direction direction,dma_bounce*bounce){
 	dma_stream_mapping*m;
 	uintn_t flags=spinlock_lock_irqsave(&stream_lock);
 	m=stream_find(dev,address);
@@ -211,8 +245,13 @@ bool dma_stream_unmap(device*dev,dma_addr_t address,size_t size,dma_direction di
 		m->busy||m->active))m=NULL;
 	if(m)m->busy=m->retiring=true;
 	spinlock_unlock_irqrestore(&stream_lock,flags);
-	if(m&&stream_retire(m))log_warn("streaming unmap retained for %s",dev?dev->id:"unknown");
-	return owned;
+	if(!owned)return DMA_UNMAP_NONE;
+	if(!m){
+		/* Refused, so still mapped: the bounce page stays as it was. */
+		if(bounce)dma_bounce_add(bounce,address);
+		return DMA_UNMAP_RETAINED;
+	}
+	return stream_retire(m,bounce)?DMA_UNMAP_RETAINED:DMA_UNMAP_DONE;
 }
 
 bool dma_stream_sync(device*dev,dma_addr_t address,size_t size,dma_direction direction,bool for_cpu){
@@ -251,7 +290,7 @@ int dma_stream_shutdown(device*dev){
 		if(m)m->busy=m->retiring=true;
 		spinlock_unlock_irqrestore(&stream_lock,flags);
 		if(!m)return 0;
-		int r=stream_retire(m);
+		int r=stream_retire(m,NULL);
 		if(r)return r;
 	}
 }

@@ -45,7 +45,14 @@ extern unsigned int dma_coherent_test_compare(device*dev,void*cpu,uint64_t physi
 #else
 #define dma_count_step() ((void)0)
 #endif
-extern void dma_iommu_unmap_range(device*dev,uint64_t iova,size_t size);
+/* What an unmap did with an address. RETAINED: the device may still reach it. */
+typedef enum dma_unmap_state{
+	DMA_UNMAP_NONE,
+	DMA_UNMAP_DONE,
+	DMA_UNMAP_RETAINED,
+}dma_unmap_state;
+typedef struct dma_bounce dma_bounce;
+extern dma_unmap_state dma_iommu_unmap_range(device*dev,uint64_t iova,size_t size);
 extern int iommu_reserved_iova_overlap(const iommu_domain*domain,uint64_t start,size_t size,
 	uint64_t*reserved_start,uint64_t*reserved_end,char*owner_id,size_t owner_size);
 extern bool iommu_reserved_iova_warn_once(device*consumer);
@@ -56,22 +63,30 @@ extern void dma_iommu_unreserve(dma_iommu_batch*batch);
 /* Select explicit or coherent-fallback IOVA alignment and offset. */
 extern void dma_noncontiguous_reserve_policy(size_t required,uint64_t physical_color,
 	bool preserve_order,uint64_t*alignment,uint64_t*offset);
+/* A bounce page passed in is taken over, and *bounce cleared, when the map fails. */
 extern dma_addr_t dma_stream_map(device*dev,void*cpu,uint64_t physical,
-	size_t size,dma_direction direction);
-extern bool dma_stream_unmap(device*dev,dma_addr_t address,size_t size,dma_direction direction);
+	size_t size,dma_direction direction,dma_bounce**bounce);
+/* The bounce page is taken over unless the address is not a streaming one. */
+extern dma_unmap_state dma_stream_unmap(device*dev,dma_addr_t address,size_t size,
+	dma_direction direction,dma_bounce*bounce);
+#ifdef CONFIG_SELFTEST
+/* For one device: cache syncs of retiring mappings, and bounce pages given back. */
+extern device*dma_test_watched;
+extern unsigned int dma_stream_test_syncs,dma_bounce_test_freed;
+#endif
 extern bool dma_stream_sync(device*dev,dma_addr_t address,size_t size,
 	dma_direction direction,bool for_cpu);
 extern bool dma_stream_has_mappings(device*dev);
 extern int dma_stream_shutdown(device*dev);
 extern int dma_stream_check_coverage(bool(*covered)(device*,void*),void*context);
 /* A small buffer whose pages are apart, mapped by way of a page of its own. */
-typedef struct dma_bounce dma_bounce;
 extern bool dma_bounce_needed(const void*cpu,size_t size);
 extern dma_bounce*dma_bounce_new(device*dev,void*cpu,size_t size,uint64_t mask);
 extern void*dma_bounce_copy(dma_bounce*bounce);
 extern void dma_bounce_free(dma_bounce*bounce);
 extern void dma_bounce_add(dma_bounce*bounce,dma_addr_t address);
 extern dma_bounce*dma_bounce_take(device*dev,dma_addr_t address);
+extern void dma_bounce_copy_back(dma_bounce*bounce,dma_direction direction);
 extern void dma_bounce_finish(dma_bounce*bounce,dma_direction direction);
 extern void dma_bounce_sync(device*dev,dma_addr_t address,size_t size,dma_direction direction,bool for_cpu);
 extern void dma_for_device(device*dev,void*cpu,size_t size,dma_direction dir);

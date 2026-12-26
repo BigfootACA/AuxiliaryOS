@@ -45,7 +45,16 @@ dma_bounce*dma_bounce_new(device*dev,void*cpu,size_t size,uint64_t mask){
 
 void*dma_bounce_copy(dma_bounce*b){return b->copy;}
 
+#ifdef CONFIG_SELFTEST
+device*dma_test_watched;
+unsigned int dma_bounce_test_freed;
+#endif
+
 void dma_bounce_free(dma_bounce*b){
+#ifdef CONFIG_SELFTEST
+	if(b->dev==dma_test_watched)
+		__atomic_add_fetch(&dma_bounce_test_freed,1,__ATOMIC_RELAXED);
+#endif
 	mm_mem_free(b->copy);
 	free(b);
 }
@@ -68,8 +77,12 @@ dma_bounce*dma_bounce_take(device*dev,dma_addr_t address){
 	return b;
 }
 
-void dma_bounce_finish(dma_bounce*b,dma_direction direction){
+void dma_bounce_copy_back(dma_bounce*b,dma_direction direction){
 	if(direction!=DMA_TO_DEVICE)memcpy(b->cpu,b->copy,b->size);
+}
+
+void dma_bounce_finish(dma_bounce*b,dma_direction direction){
+	dma_bounce_copy_back(b,direction);
 	dma_bounce_free(b);
 }
 

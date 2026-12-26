@@ -72,6 +72,8 @@ struct coherent_test {
 	void *stream;
 	dma_addr_t probe_dma;
 	bool hold_map;
+	/* Stop the consumer while its next range is being mapped. */
+	bool stop_on_map;
 	dma_addr_t fragmented_blocks[8];
 	void *fragmented_cpus[8];
 	unsigned int fragmented_successes;
@@ -251,6 +253,8 @@ static int coherent_map(iommu_domain *core, uint64_t iova, uint64_t physical,
 	uintn_t flags = spinlock_lock_irqsave(&domain->lock);
 	r = coherent_map_locked(core, iova, physical, size, prot);
 	spinlock_unlock_irqrestore(&domain->lock, flags);
+	if (!r && __atomic_exchange_n(&test->stop_on_map, false, __ATOMIC_ACQ_REL))
+		__atomic_store_n(&test->consumer_dev->dma_stopped, true, __ATOMIC_RELEASE);
 	return r;
 }
 
@@ -1936,6 +1940,92 @@ out:
 	return r;
 }
 
+/* A bounce page the device can still reach stays with its mapping until that is gone. */
+static int streaming_retained_case(struct coherent_test *test)
+{
+	struct page *pages[] = {virt_to_page(test->stream),
+		virt_to_page((uint8_t *)test->stream + 2 * PAGE_SIZE)};
+	memory_map_flags flags = {.num = MEM_FLAG_RW};
+	device *dev = test->consumer_dev;
+	void *view = vmap_pages(pages, ARRAY_SIZE(pages), flags);
+	uint8_t *buffer, *copy;
+	dma_addr_t address;
+	unsigned int freed, syncs;
+	uint64_t physical;
+	int r = EIO;
+
+	require(test, view, "view two nonadjacent pages for a buffer that crosses them");
+	buffer = (uint8_t *)view + PAGE_SIZE - 32;
+	dma_test_watched = dev;
+	/* First a second unmap retires the mapping, then shutdown does. */
+	for (unsigned int pass = 0; pass < 2; pass++) {
+		memset(buffer, 0x11, 64);
+		address = dma_map_single(dev, buffer, 64, DMA_FROM_DEVICE);
+		require(test, address != UINT64_MAX, "map a buffer that needs a bounce page");
+		physical = iommu_iova_to_phys_device(dev, address);
+		require(test, physical != UINT64_MAX &&
+			physical != mm_virt_to_phys((uintn_t)buffer),
+			"the device is given the bounce page");
+		copy = (uint8_t *)mm_phys_to_virt(physical);
+		memset(copy, 0x5a, 64);
+		cache_wb_data(copy, 64);
+		freed = dma_bounce_test_freed;
+		syncs = dma_stream_test_syncs;
+		test->deny_unmap = true;
+		test->short_result = 0;
+		dma_unmap_single(dev, address, 64, DMA_FROM_DEVICE);
+		require(test, dma_device_has_mappings(dev) &&
+			iommu_iova_to_phys_device(dev, address) == physical &&
+			dma_bounce_test_freed == freed,
+			"a failed unmap keeps the bounce page the device can reach");
+		require(test, dma_stream_test_syncs == syncs + 1 &&
+			buffer[0] == 0x5a && buffer[63] == 0x5a,
+			"a failed unmap still hands the received data to the caller");
+		/* The caller reuses its buffer, and the device writes late. */
+		memset(buffer, 0x77, 64);
+		memset(copy, 0x33, 64);
+		if (pass) {
+			__atomic_store_n(&dev->dma_stopped, true, __ATOMIC_RELEASE);
+			require(test, dma_shutdown_unmap(dev) && dma_bounce_test_freed == freed,
+				"a shutdown that cannot unmap keeps the bounce page");
+			test->deny_unmap = false;
+			require(test, !dma_shutdown_unmap(dev), "shutdown retires the mapping");
+			__atomic_store_n(&dev->dma_stopped, false, __ATOMIC_RELEASE);
+		} else {
+			test->deny_unmap = false;
+			dma_unmap_single(dev, address, 64, DMA_FROM_DEVICE);
+		}
+		require(test, !dma_device_has_mappings(dev) &&
+			dma_bounce_test_freed == freed + 1,
+			"the retired mapping gives its bounce page back once");
+		require(test, dma_stream_test_syncs == syncs + 1 &&
+			buffer[0] == 0x77 && buffer[63] == 0x77,
+			"the retry leaves the caller's buffer alone");
+	}
+	freed = dma_bounce_test_freed;
+	test->stop_on_map = test->deny_unmap = true;
+	require(test, dma_map_single(dev, buffer, 64, DMA_FROM_DEVICE) == UINT64_MAX &&
+		dma_device_has_mappings(dev) && dma_bounce_test_freed == freed,
+		"a retained rollback of a failed map keeps the bounce page");
+	test->deny_unmap = false;
+	require(test, !dma_shutdown_unmap(dev) && !dma_device_has_mappings(dev) &&
+		dma_bounce_test_freed == freed + 1,
+		"shutdown gives back the bounce page of a failed map once");
+	r = 0;
+out:
+	test->deny_unmap = test->stop_on_map = false;
+	if (dma_device_has_mappings(dev)) {
+		__atomic_store_n(&dev->dma_stopped, true, __ATOMIC_RELEASE);
+		if (dma_shutdown_unmap(dev))
+			r = EIO;
+	}
+	__atomic_store_n(&dev->dma_stopped, false, __ATOMIC_RELEASE);
+	dma_test_watched = NULL;
+	if (view)
+		vfree(view);
+	return r;
+}
+
 static int streaming_case(struct coherent_test *test)
 {
 	device *dev = test->consumer_dev;
@@ -2102,6 +2192,8 @@ static int streaming_case(struct coherent_test *test)
 	require(test, !r && !dma_device_has_mappings(dev), "concurrent streaming map lifetimes balance");
 	r = streaming_concurrent(test, true);
 	require(test, !r && !dma_device_has_mappings(dev), "map versus shutdown lifetimes balance");
+	r = streaming_retained_case(test);
+	require(test, !r, "bounce pages outlive mappings that would not go away");
 	r = 0;
 out:
 	test->fail_map_at = test->fail_unmap_at = 0;
