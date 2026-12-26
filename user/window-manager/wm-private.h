@@ -925,6 +925,22 @@ extern int wm_frame_apply_geometry(
 extern int wm_tablet_split_begin(
 	wm_state*state,uint32_t left_id,uint32_t right_id,uint32_t ratio
 );
+/* What wm_reveal_window() changed, for wm_reveal_undo(). */
+typedef struct wm_reveal{
+	wm_window_ref window;
+	bool hidden,minimized;
+}wm_reveal;
+/* Shows an application's window that was put away, with neither the focus nor an entry of its own. */
+extern int wm_reveal_window(wm_state*state,uint32_t id,uint32_t capability,wm_reveal*before);
+/* Puts it away again; errno stays as it is. */
+extern void wm_reveal_undo(wm_state*state,const wm_reveal*before);
+/* Whether windows fill the screen unframed, unless they are given a side of it or float. */
+extern bool wm_tablet_unframed(const wm_state*state);
+/* These two show the windows first where a tablet has them put away; the split gives source_id the focus. */
+extern int wm_tablet_split_open(
+	wm_state*state,uint32_t left_id,uint32_t right_id,uint32_t source_id,uint32_t ratio
+);
+extern int wm_tablet_float_open(wm_state*state,uint32_t client_id);
 extern int wm_tablet_split_set_ratio(wm_state*state,uint32_t ratio);
 extern int wm_tablet_split_apply(wm_state*state);
 extern bool wm_tablet_split_contains(const wm_state*state,uint32_t client_id);

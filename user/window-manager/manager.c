@@ -61,6 +61,7 @@ static int wm_manager_set_desktop(wm_state*state,uint32_t id,uint32_t desktop_id
 static int wm_build_chrome(wm_state*state,wm_frame*frame);
 static void wm_cursor_close(wm_state*state);
 static int wm_apply_dpi(wm_state*state);
+static int wm_sync_activity(wm_state*state);
 static void wm_restyle_all_chrome(wm_state*state);
 static int wm_frame_close(wm_state*state,const wm_frame*frame);
 static void wm_pin_target(wm_state*state,const gui_window_manager_window*window);
@@ -834,6 +835,45 @@ static int wm_minimize_window(wm_state*state,uint32_t id){
 		return -1;
 	}
 	return 0;
+}
+
+int wm_reveal_window(wm_state*state,uint32_t id,uint32_t capability,wm_reveal*before){
+	gui_window_manager_window window;
+	uint32_t flags;
+	wm_frame*frame;
+	*before=(wm_reveal){0};
+	/* One on its way out is still seen: what counts is what becomes of it. */
+	if(state->transition.active&&state->transition.target.id==id)wm_transition_finish(state,true);
+	if(gui_window_client_manager_window(&state->manager,WINDOW_QUERY_BY_ID,0,id,0,&window)<0)return -1;
+	if(!wm_list_window(state,&window,false,&flags)||id==state->shell_window_id||
+		id==state->apps_launcher_id||id==state->ime_window_id){errno=ENOENT;return -1;}
+	if((window.capabilities&capability)!=capability){errno=ENOTSUP;return -1;}
+	*before=(wm_reveal){
+		.window={id,window.birth},
+		.hidden=!(flags&WINDOW_STATE_VISIBLE),
+		.minimized=(flags&WM_WINDOW_FLAG_MINIMIZED)!=0,
+	};
+	if((frame=wm_find_frame(state,id)))return wm_frame_restore(state,frame);
+	if(before->hidden&&wm_manager_set_visible(state,id,true)<0)return -1;
+	(void)wm_minimized_remove(state,before->window);
+	if(before->hidden&&window.activity&&!window_activity_draws(window.activity))
+		(void)wm_sync_activity(state);
+	return 0;
+}
+
+void wm_reveal_undo(wm_state*state,const wm_reveal*before){
+	int saved=errno;
+	wm_frame*frame;
+	if(before->window.id){
+		if((frame=wm_find_frame(state,before->window.id))){
+			if(before->hidden)(void)wm_frame_set_visible(state,frame,false);
+			frame->minimized=before->minimized;
+		}else{
+			if(before->hidden)(void)wm_manager_set_visible(state,before->window.id,false);
+			if(before->minimized)(void)wm_minimized_add(state,before->window);
+		}
+	}
+	errno=saved;
 }
 
 static int wm_restore_or_minimize_window(wm_state*state,uint32_t id){
@@ -7148,7 +7188,7 @@ int32_t wm_on_split(int bus,ipcbus_call*call,const ipcbus_message*message,void*u
 	if(ipcbus_view_get(message->value,"ratio").at&&
 		wm_bus_number(message,"ratio",GUI_TABLET_SPLIT_RATIO_SCALE-1U,&ratio)<0)
 		return wm_bus_error(call,errno);
-	return wm_tablet_split_begin(state,left,right,ratio)<0?
+	return wm_tablet_split_open(state,left,right,left,ratio)<0?
 		wm_bus_error(call,errno):0;
 }
 
@@ -7171,7 +7211,7 @@ int32_t wm_on_float(int bus,ipcbus_call*call,const ipcbus_message*message,void*u
 	if(wm_bus_window(message,&id)<0||
 		wm_authorize_window_control(userdata,message,id)<0)
 		return wm_bus_error(call,errno);
-	return wm_tablet_float_begin(userdata,id)<0?wm_bus_error(call,errno):0;
+	return wm_tablet_float_open(userdata,id)<0?wm_bus_error(call,errno):0;
 }
 
 static int32_t wm_on_show_desktop(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){

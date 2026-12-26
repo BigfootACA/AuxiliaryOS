@@ -13,8 +13,7 @@ static wm_frame*wm_tablet_find(wm_state*state,uint32_t client_id){
 	return NULL;
 }
 
-/* Whether windows fill the screen unframed, unless they are given a side of it or float. */
-static bool wm_tablet_unframed(const wm_state*state){
+bool wm_tablet_unframed(const wm_state*state){
 	return state->mobile_layout&&state->tablet_layout;
 }
 
@@ -461,6 +460,61 @@ int wm_tablet_float_begin(wm_state*state,uint32_t client_id){
 	if(!state||!client_id||!state->form_policy.floating){errno=EINVAL;return -1;}
 	if(wm_tablet_float_place(state,client_id)==0)return 0;
 	wm_tablet_frame_undo(state,client_id);
+	return -1;
+}
+
+/* What had the focus before windows were shown for a placement that failed gets it back. */
+static void wm_tablet_refocus(wm_state*state,uint32_t id){
+	int saved=errno;
+	if(id&&id!=WINDOW_UAPI_ID_AUTO)
+		(void)gui_window_client_manager_focus(&state->manager,id,false,++state->cookie);
+	errno=saved;
+}
+
+int wm_tablet_split_open(
+	wm_state*state,uint32_t left_id,uint32_t right_id,uint32_t source_id,uint32_t ratio
+){
+	gui_window_manager_status status;
+	gui_tablet_split_layout layout;
+	wm_reveal left={0},right={0};
+	if(!state){errno=EINVAL;return -1;}
+	if(!wm_tablet_unframed(state)||(state->tablet_split.active&&
+		state->tablet_split.left_id==left_id&&state->tablet_split.right_id==right_id))
+		return wm_tablet_split_begin(state,left_id,right_id,ratio);
+	if(!left_id||!right_id||left_id==right_id||ratio>=GUI_TABLET_SPLIT_RATIO_SCALE){
+		errno=EINVAL;
+		return -1;
+	}
+	if(!state->form_policy.split){errno=ENOTSUP;return -1;}
+	/* Nothing is shown for a pair that has no room. */
+	if(wm_tablet_split_panes(
+		state,ratio?:WM_TABLET_SPLIT_RATIO_DEFAULT,WM_BORDER_WIDTH,WM_BORDER_WIDTH,&layout
+	)<0||gui_window_client_manager_status(&state->manager,&status)<0)return -1;
+	if(wm_reveal_window(state,left_id,WINDOW_WINDOW_CAPABILITY_SPLIT,&left)==0&&
+		wm_reveal_window(state,right_id,WINDOW_WINDOW_CAPABILITY_SPLIT,&right)==0){
+		/* Another pair takes the place of the one that is there. */
+		wm_tablet_split_teardown(state);
+		if(wm_manager_activate(state,source_id,false)==0&&
+			wm_tablet_split_begin(state,left_id,right_id,ratio)==0)return 0;
+	}
+	wm_reveal_undo(state,&left);
+	wm_reveal_undo(state,&right);
+	wm_tablet_refocus(state,status.focused_id);
+	return -1;
+}
+
+int wm_tablet_float_open(wm_state*state,uint32_t client_id){
+	gui_window_manager_status status;
+	wm_reveal before;
+	if(!state){errno=EINVAL;return -1;}
+	if(!wm_tablet_unframed(state))return wm_tablet_float_begin(state,client_id);
+	if(!client_id){errno=EINVAL;return -1;}
+	if(!state->form_policy.floating){errno=ENOTSUP;return -1;}
+	if(gui_window_client_manager_status(&state->manager,&status)<0)return -1;
+	if(wm_reveal_window(state,client_id,WINDOW_WINDOW_CAPABILITY_FLOAT,&before)==0&&
+		wm_tablet_float_begin(state,client_id)==0)return 0;
+	wm_reveal_undo(state,&before);
+	wm_tablet_refocus(state,status.focused_id);
 	return -1;
 }
 

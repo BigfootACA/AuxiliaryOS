@@ -116,6 +116,13 @@ int wm_gesture_choose_layout(
 		wm_gesture_clear_chooser(extra);
 		errno=EPERM;return -1;
 	}
+	/* A tablet has a split of its own, with frames and a divider. */
+	if(mode==WM_LAYOUT_MODE_SPLIT&&wm_tablet_unframed(state)){
+		if(wm_tablet_split_open(state,source_id,target_id,source_id,0)<0)return -1;
+		wm_gesture_clear_chooser(extra);
+		wm_navigation_publish(state,WM_NAV_ACTION_LAYOUT,source_id);
+		return 1;
+	}
 	if(wm_gesture_reveal_chooser_targets(state,extra,mode,target_id)<0)return -1;
 	extra->layout_selected_id=target_id;
 	if(mode==WM_LAYOUT_MODE_QUICK){
@@ -629,6 +636,19 @@ int wm_gesture_clear_layout(wm_state*state){
 	return changed?1:0;
 }
 
+/* Whether the chooser offers window beside another: on a tablet also one that was put away. */
+static bool wm_gesture_split_target(
+	wm_state*state,const gui_window_manager_window*window,uint32_t desktop
+){
+	gui_window_manager_window shown=*window;
+	if(wm_tablet_unframed(state)&&window->frame&&wm_list_window(state,window,false,NULL))
+		shown.flags|=WINDOW_STATE_VISIBLE;
+	return wm_gesture_window_eligible(state,&shown,desktop)&&
+		window->width>=160U&&window->height>=160U&&
+		(window->capabilities&WINDOW_WINDOW_CAPABILITY_RESIZE)&&
+		(window->capabilities&WINDOW_WINDOW_CAPABILITY_SPLIT);
+}
+
 int wm_gesture_split_windows(wm_state*state){
 	wm_gesture_extra*extra;
 	gui_window_manager_status status;
@@ -674,12 +694,8 @@ int wm_gesture_split_windows(wm_state*state){
 		}
 		if(candidate.id==focused.id)continue;
 		if(wm_tablet_window_framed(state,candidate.id))continue;
-		if(wm_gesture_window_eligible(state,&candidate,focused.desktop_id)&&
-			candidate.width>=160U&&candidate.height>=160U&&
-			(candidate.capabilities&WINDOW_WINDOW_CAPABILITY_RESIZE)&&
-			(candidate.capabilities&WINDOW_WINDOW_CAPABILITY_SPLIT)){
-			if(target_count<WM_LAYOUT_TARGET_MAX)targets[target_count++]=candidate.id;
-		}
+		if(wm_gesture_split_target(state,&candidate,focused.desktop_id)&&
+			target_count<WM_LAYOUT_TARGET_MAX)targets[target_count++]=candidate.id;
 	}
 	if(extra->layout_pending!=WM_LAYOUT_MODE_SPLIT){
 		if(!target_count)return 0;
@@ -737,6 +753,12 @@ int wm_gesture_float_window(wm_state*state){
 		focused.width<160U||focused.height<160U||
 		!(focused.capabilities&WINDOW_WINDOW_CAPABILITY_RESIZE)||
 		!(focused.capabilities&WINDOW_WINDOW_CAPABILITY_FLOAT))return 0;
+	/* A tablet floats the application itself, over whatever is there: nothing is left to choose. */
+	if(wm_tablet_unframed(state)){
+		if(wm_tablet_float_open(state,focused.id)<0)
+			aux_log(AUX_LOG_WARN,"window-manager","float window %u: %s",focused.id,strerror(errno));
+		return 0;
+	}
 	if(extra->layout_pending!=WM_LAYOUT_MODE_FLOAT){
 		for(uint32_t index=0;index<status.window_count;index++){
 			if(gui_window_client_manager_window(&state->manager,0,index,0,

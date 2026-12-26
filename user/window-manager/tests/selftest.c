@@ -5852,6 +5852,93 @@ static void test_tablet_split_hidden(void){
 	gui_window_client_close(&state.manager);
 }
 
+/* Applications that were put away are shown for a split or to float, and put away again if it fails. */
+static void test_tablet_open_hidden(void){
+	static wm_action_mock mock;
+	static wm_state state;
+	wm_frame*frames[2];
+	wm_mock_state_init(&state,&mock);
+	if((state.bus=ipcbus_create())<0)abort();
+	state.running=true;
+	state.output_width=1200;
+	state.output_height=800;
+	state.manager.manager_claimed=true;
+	state.manager.caps.features|=WINDOW_FEATURE_BORDER;
+	shell_prefs_init(&state.prefs);
+	state.prefs.mode=SHELL_PREFS_MODE_TABLET;
+	wm_state_apply_layout(&state);
+	wm_test_window_fixture=true;
+	wm_test_window_count=3;
+	for(uint32_t index=0;index<3U;index++)
+		wm_test_windows[index]=(gui_window_manager_window){
+			.id=11U+index,.birth=1,.index=index,.desktop_id=1,
+			.x=100,.y=200,.width=900,.height=600,.border_width=WM_BORDER_WIDTH,.title="app",
+		};
+	wm_test_windows[2].role=WINDOW_ROLE_SHELL;
+	wm_test_windows[2].flags=WINDOW_STATE_VISIBLE;
+	state.shell_window_id=wm_test_focused_id=13;
+	frames[0]=tablet_test_frame(11,21);
+	frames[1]=tablet_test_frame(12,22);
+	frames[0]->visible=frames[1]->visible=false;
+	frames[1]->minimized=true;
+	state.frames=frames;
+	state.frame_count=state.frame_capacity=2;
+	state.output_width=200;
+	check(wm_tablet_split_open(&state,11,12,11,0)<0&&errno==ENOSPC&&
+		!wm_mock_action_since(&mock,0,WM_TEST_SET_VISIBLE,11,1),
+		"nothing is shown for a pair that has no room");
+	state.output_width=1200;
+	check(wm_tablet_split_open(&state,11,13,11,0)<0&&errno==ENOENT&&!wm_test_windows[0].flags,
+		"the shell is no side of a split");
+	wm_test_capabilities[1]=WINDOW_WINDOW_CAPABILITY_RESIZE;
+	check(wm_tablet_split_open(&state,11,12,11,0)<0&&errno==ENOTSUP&&
+		!wm_test_windows[0].flags&&!wm_test_windows[1].flags,
+		"nor is an application that cannot be split");
+	wm_test_capabilities[1]=0;
+	mock.transient_action=WM_TEST_ACTIVATE;
+	mock.transient_id=12;
+	mock.transient_error=ENOENT;
+	mock.transient_failures=1;
+	check(wm_tablet_split_open(&state,11,12,12,0)<0&&errno==ENOENT&&!state.tablet_split.active&&
+		!wm_test_windows[0].flags&&!wm_test_windows[1].flags&&frames[1]->minimized&&
+		wm_test_focused_id==13,"a split that fails leaves both as they were, and the focus too");
+	mock.transient_failures=0;
+	check(wm_tablet_split_open(&state,11,12,12,0)==0&&state.tablet_split.active&&
+		state.tablet_split.left_id==11&&state.tablet_split.right_id==12&&
+		wm_test_windows[0].flags&&wm_test_windows[1].flags&&!frames[1]->minimized&&
+		wm_test_focused_id==12,"a split shows both, and the one it was asked from has the focus");
+	/* From the gesture: the application in front, and one that is put away. */
+	wm_tablet_split_forget(&state,11);
+	wm_test_windows[1].flags=0;
+	frames[1]->visible=false;
+	wm_test_focused_id=11;
+	check(wm_gesture_split_windows(&state)==0&&state.gesture_extra->layout_pending==WM_LAYOUT_MODE_SPLIT&&
+		state.gesture_extra->layout_target_count==1&&state.gesture_extra->layout_targets[0]==12,
+		"the chooser offers what is put away, and not the shell");
+	check(wm_gesture_choose_layout(&state,WM_LAYOUT_MODE_SPLIT,11,12)==1&&
+		state.tablet_split.active&&state.tablet_split.left_id==11&&!state.gesture_extra->layout_pending&&
+		!state.gesture_extra->split_ids[0]&&wm_test_windows[1].flags&&wm_test_focused_id==11&&
+		state.navigation_action==WM_NAV_ACTION_LAYOUT,
+		"what is chosen there makes a tablet's split, with its divider");
+	wm_tablet_split_forget(&state,11);
+	check(wm_gesture_float_window(&state)==0&&frames[0]->floating&&!state.gesture_extra->layout_pending,
+		"the application in front floats without a choice");
+	frames[1]->visible=false;
+	frames[1]->minimized=true;
+	wm_test_windows[1].flags=0;
+	check(wm_tablet_float_open(&state,12)==0&&frames[1]->floating&&!frames[1]->minimized&&
+		wm_test_windows[1].flags&&wm_test_focused_id==12,"so does one that is put away");
+	wm_test_window_fixture=false;
+	wm_test_window_count=0;
+	free(state.gesture_extra);
+	state.gesture_extra=NULL;
+	free(frames[0]);
+	free(frames[1]);
+	wm_configuration_test_clear(&state);
+	ipcbus_destroy(state.bus);
+	gui_window_client_close(&state.manager);
+}
+
 /* Only a side of the split and a floating window have a frame, and lose it when that ends. */
 static void test_tablet_split_frames(void){
 	static wm_action_mock mock;
@@ -5908,6 +5995,7 @@ int window_manager_tablet_split_selftest_main(int argc,char**argv){
 	test_tablet_frame_order();
 	test_tablet_eink();
 	test_tablet_split_hidden();
+	test_tablet_open_hidden();
 	test_tablet_split_frames();
 	test_fold_notifications();
 	test_fold_dock();
