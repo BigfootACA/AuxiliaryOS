@@ -435,9 +435,8 @@ struct wm_window_transition{
 	bool finishing;
 	bool waiting_first_frame;
 	uint64_t wait_frame;
-	/* The shell's card it starts from, which grows until the first frame. */
-	struct wm_launch_origin card;
-	uint32_t card_radius;
+	/* When the shell's card has grown to the window's place, or 0 without one. */
+	uint64_t card_there_ms;
 	wm_window_ref target;
 	int64_t start_x;
 	int64_t start_y;
@@ -1039,6 +1038,7 @@ extern int32_t wm_on_authorize_shell(int bus,ipcbus_call*call,const ipcbus_messa
 extern int32_t wm_on_authorize_touchpad(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata);
 extern int32_t wm_on_attach_shell(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata);
 extern int32_t wm_on_activate(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata);
+extern int32_t wm_on_minimize(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata);
 extern int32_t wm_on_show_modal(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata);
 extern int32_t wm_on_hide_modal(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata);
 extern int32_t wm_on_set_workarea(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata);

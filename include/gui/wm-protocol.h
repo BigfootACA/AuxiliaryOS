@@ -139,20 +139,12 @@
 /*
  * A phone's shell answers the tap on an icon with a card that grows from it to
  * the application's place, and says so with SetLaunchOrigin {cold: true}. The
- * manager takes the window's first frame on from where the card is by then.
+ * manager keeps the window unseen until the card has grown and the window has
+ * its first frame, then fades it in over the card, which has its place by then.
+ * The shell keeps the card until that is over.
  */
-#define WM_LAUNCH_CARD_MS 320U
-#define WM_LAUNCH_CARD_START 160U
-#define WM_LAUNCH_CARD_FULL 1024U
-
-/* How far the card has grown, from WM_LAUNCH_CARD_START to WM_LAUNCH_CARD_FULL. */
-static inline uint32_t wm_launch_card_grown(uint64_t elapsed_ms){
-	uint64_t left=elapsed_ms<WM_LAUNCH_CARD_MS?WM_LAUNCH_CARD_MS-elapsed_ms:0;
-	return WM_LAUNCH_CARD_FULL-(uint32_t)(
-		(WM_LAUNCH_CARD_FULL-WM_LAUNCH_CARD_START)*left*left/
-		((uint64_t)WM_LAUNCH_CARD_MS*WM_LAUNCH_CARD_MS)
-	);
-}
+#define WM_LAUNCH_CARD_MS 240U
+#define WM_LAUNCH_FADE_MS 80U
 
 struct wm_window_info{
 	uint32_t id;

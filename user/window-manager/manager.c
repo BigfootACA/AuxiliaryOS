@@ -3272,48 +3272,10 @@ static void wm_transition_finish(wm_state*state,bool force){
 	}
 }
 
-/*
- * Starts the zoom where the shell's card is now, or short of the end once the card is there: a
- * window that comes late is still seen to arrive.
- */
-static void wm_transition_start_card(struct wm_window_transition*tr,uint64_t now){
-	const struct wm_launch_origin*card=&tr->card;
-	int64_t grown=wm_launch_card_grown(now-card->stamp_ms);
-	if(grown>WM_LAUNCH_CARD_FULL*88U/100U)grown=WM_LAUNCH_CARD_FULL*88U/100U;
-	tr->start_x=card->x+(tr->end_x-card->x)*grown/WM_LAUNCH_CARD_FULL;
-	tr->start_y=card->y+(tr->end_y-card->y)*grown/WM_LAUNCH_CARD_FULL;
-	tr->start_w=(uint32_t)(card->width+((int64_t)tr->end_w-card->width)*grown/WM_LAUNCH_CARD_FULL);
-	tr->start_h=(uint32_t)(card->height+((int64_t)tr->end_h-card->height)*grown/WM_LAUNCH_CARD_FULL);
-	if(tr->start_w<16U)tr->start_w=16U;
-	if(tr->start_h<16U)tr->start_h=16U;
-	tr->start_radius=(uint32_t)(tr->card_radius*(WM_LAUNCH_CARD_FULL-grown)/WM_LAUNCH_CARD_FULL);
-	tr->duration_ms=105U+(uint32_t)(60U*(WM_LAUNCH_CARD_FULL-grown)/WM_LAUNCH_CARD_FULL);
-}
-
-static void wm_transition_at_start(struct wm_window_transition*tr){
-	tr->last_x=tr->start_x;
-	tr->last_y=tr->start_y;
-	tr->last_w=tr->start_w;
-	tr->last_h=tr->start_h;
-	tr->last_radius=tr->start_radius;
-}
-
-/* Keeps the window that is not seen yet over the card: the display shows its first frame there. */
-static void wm_transition_follow_card(wm_state*state,uint64_t now){
-	struct wm_window_transition*tr=&state->transition;
-	wm_transition_start_card(tr,now);
-	if(tr->start_x==tr->last_x&&tr->start_y==tr->last_y&&tr->start_w==tr->last_w&&
-		tr->start_h==tr->last_h&&tr->start_radius==tr->last_radius)return;
-	if(wm_transition_apply(
-		state,tr->target,tr->start_x,tr->start_y,tr->start_w,tr->start_h,
-		tr->start_opacity,tr->start_radius,true,false,true
-	))wm_transition_at_start(tr);
-}
-
 static void wm_transition_start_open(
 	wm_state*state,const gui_window_manager_window*window
 ){
-	struct wm_launch_origin card={0};
+	uint64_t card_there=0;
 	wm_frame_geometry target={0};
 	wm_window_ref ref;
 	uint32_t full_w,full_h,start_w,start_h,card_radius,start_radius;
@@ -3321,8 +3283,7 @@ static void wm_transition_start_open(
 	uint8_t start_opa;
 	uint32_t duration_ms;
 	uint64_t now;
-	bool from_icon=false,cold_origin=false;
-	struct wm_window_transition*tr;
+	bool from_icon=false;
 	if(!wm_transition_eligible_window(state,window))return;
 	if(window->flags&WINDOW_STATE_VISIBLE)return;
 	wm_transition_finish(state,true);
@@ -3357,16 +3318,22 @@ static void wm_transition_start_open(
 				state->launch_origin.width,state->launch_origin.height
 			);
 		}
-		cold_origin=state->launch_origin.cold;
 		state->launch_origin.valid=false;
 		from_icon=true;
-		if(cold_origin){
-			/* Set from the card below. */
-			card=state->launch_origin;
-			card.valid=true;
-			start_x=start_y=0;
-			start_w=start_h=start_radius=duration_ms=0;
-			start_opa=255U;
+		if(state->launch_origin.cold){
+			/*
+			 * The shell draws the card, and two processes never move as one: the window is in
+			 * its place from the start and fades in once the card has come to it.
+			 */
+			card_there=state->launch_origin.stamp_ms+WM_LAUNCH_CARD_MS;
+			start_x=target.x;
+			start_y=target.y;
+			start_w=full_w;
+			start_h=full_h;
+			start_radius=0;
+			/* Not to be seen until then; at 0 it could not have the focus. */
+			start_opa=1U;
+			duration_ms=WM_LAUNCH_FADE_MS;
 		}else if(recents_origin){
 			start_w=state->launch_origin.width;
 			start_h=state->launch_origin.height;
@@ -3411,8 +3378,7 @@ static void wm_transition_start_open(
 		.closing=false,
 		.waiting_first_frame=need_frame,
 		.wait_frame=window->frame,
-		.card=card,
-		.card_radius=card_radius,
+		.card_there_ms=card_there,
 		.target=ref,
 		.start_x=start_x,
 		.start_y=start_y,
@@ -3438,15 +3404,10 @@ static void wm_transition_start_open(
 		.next_frame_ms=need_frame?now+4U:now+16U,
 		.duration_ms=duration_ms,
 	};
-	tr=&state->transition;
-	if(cold_origin){
-		wm_transition_start_card(tr,now);
-		wm_transition_at_start(tr);
-	}
 	/* Caller immediately makes the window visible; defer avoids an extra pre-show flush. */
 	wm_transition_apply(
-		state,ref,tr->start_x,tr->start_y,tr->start_w,tr->start_h,
-		start_opa,tr->start_radius,true,true,true
+		state,ref,start_x,start_y,start_w,start_h,start_opa,start_radius,
+		true,true,true
 	);
 	if(!need_frame)wm_transition_request_frame(state);
 }
@@ -3462,14 +3423,17 @@ static bool wm_transition_start_close_to(
 	int64_t end_x,end_y,reset_x,reset_y;
 	uint8_t start_opa;
 	uint64_t now;
+	bool opening;
 	if(!wm_transition_eligible_window(state,window))return false;
 	if(!(window->flags&WINDOW_STATE_VISIBLE))return false;
 	full_w=window->width;
 	full_h=window->height;
 	if(!full_w||!full_h)return false;
 	card_radius=wm_transition_card_radius(full_w);
-	wm_transition_finish(state,true);
 	ref=(wm_window_ref){window->id,window->birth};
+	opening=state->transition.active&&!state->transition.closing&&
+		wm_ref_equal(state->transition.target,ref);
+	wm_transition_finish(state,true);
 	if(wm_safe_area_window_geometry(
 		state,window,wm_is_fullscreen(state,ref),&rest
 	)==0){
@@ -3511,7 +3475,8 @@ static bool wm_transition_start_close_to(
 		end_radius=card_radius;
 		duration_ms=WM_CLOSE_DURATION_MS;
 	}
-	start_opa=(uint8_t)(window->opacity?window->opacity:255U);
+	/* One that was still fading in has just been brought to its end. */
+	start_opa=(uint8_t)(window->opacity&&!opening?window->opacity:255U);
 	now=wm_now_ms();
 	state->transition=(struct wm_window_transition){
 		.active=true,
@@ -3577,16 +3542,20 @@ static void wm_transition_step(wm_state*state){
 		}
 		if(fresh.frame<=tr->wait_frame&&now-tr->start_ms<1500U){
 			tr->next_frame_ms=now+4U;
-			if(tr->card.valid)wm_transition_follow_card(state,now);
 			return;
 		}
 		/* Advance immediately so no vsync is skipped if Frame 1 already scanned out. */
 		tr->waiting_first_frame=false;
 		tr->start_ms = now >= 10U ? now - 10U : 0;
 		/* The shell waits for it with the card still up. */
-		if(tr->card.valid)state->changes|=WM_CHANGE_WINDOWS;
+		if(tr->card_there_ms)state->changes|=WM_CHANGE_WINDOWS;
 		state->scene_dirty = true;
 		(void)wm_scene_publish(state);
+	}
+	if(tr->start_ms<tr->card_there_ms)tr->start_ms=tr->card_there_ms;
+	if(now<tr->start_ms){
+		tr->next_frame_ms=tr->start_ms;
+		return;
 	}
 	elapsed=now>tr->start_ms?now-tr->start_ms:0;
 	if(elapsed>=tr->duration_ms){
@@ -3608,7 +3577,7 @@ static void wm_transition_step(wm_state*state){
 	if(next_w<16U)next_w=16U;
 	if(next_h<16U)next_h=16U;
 	if(!tr->closing){
-		uint64_t opa_u=(u*3ULL)/2ULL;
+		uint64_t opa_u=tr->card_there_ms?u:(u*3ULL)/2ULL;
 		if(opa_u>1024ULL)opa_u=1024ULL;
 		opa_ease=opa_u;
 	}else{
@@ -6913,7 +6882,7 @@ static int32_t wm_on_lock_surface(
 	return 0;
 }
 
-static int32_t wm_on_minimize(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
+int32_t wm_on_minimize(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
 	wm_state*state=userdata;
 	(void)bus;
 	{

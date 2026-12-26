@@ -7629,13 +7629,42 @@ static void wm_test_output_lock_leaves(
 	state->mobile_layout=mobile,state->running=running;
 }
 
-/* The width the shell's card has after so long, on its way from the icon to the output's. */
-static uint32_t wm_test_card_width(const wm_state*state,uint64_t elapsed_ms){
-	const struct wm_launch_origin*card=&state->transition.card;
-	return card->width+(state->output_width-card->width)*wm_launch_card_grown(elapsed_ms)/WM_LAUNCH_CARD_FULL;
+static bool wm_test_in_place(const struct wm_window_transition*tr){
+	return tr->last_x==tr->end_x&&tr->last_y==tr->end_y&&
+		tr->last_w==tr->end_w&&tr->last_h==tr->end_h&&!tr->last_radius;
 }
 
-/* An application that has to draw anew is awaited behind the shell's card, and comes in where that is. */
+/* Activates the client, which has to draw anew, with a card on its way for so long. */
+static bool wm_test_launch_on_card(
+	wm_state*state,const ipcbus_message*shell,uint32_t client,uint64_t elapsed_ms
+){
+	wm_test_windows[0].flags=WINDOW_STATE_OPAQUE;
+	wm_test_windows[0].activity=WINDOW_ACTIVITY_STOPPED;
+	wm_test_windows[0].frame=5;
+	state->launch_origin=(struct wm_launch_origin){
+		.valid=true,.cold=true,.x=100,.y=200,.width=60,.height=60,.stamp_ms=wm_now_ms()-elapsed_ms,
+	};
+	return wm_test_shell_call(state,shell,wm_on_activate,client)==0&&state->transition.active&&
+		state->transition.waiting_first_frame&&(wm_test_windows[0].flags&WINDOW_STATE_VISIBLE);
+}
+
+/* Lets the window come in: all the time in its place, and seen no earlier than the card is there. */
+static bool wm_test_fades_in_place(wm_state*state){
+	const struct wm_window_transition*tr=&state->transition;
+	const uint64_t there=tr->card_there_ms,until=wm_now_ms()+2000U;
+	uint8_t opacity=tr->last_opacity;
+	bool fades=true;
+	while(tr->active&&wm_now_ms()<until){
+		if(wm_state_step(state,0)<0)return false;
+		if(!tr->active)break;
+		fades=fades&&wm_test_in_place(tr)&&tr->last_opacity>=opacity&&
+			(tr->last_opacity==1U||wm_now_ms()>=there);
+		opacity=tr->last_opacity;
+	}
+	return !tr->active&&fades&&wm_now_ms()>=there+WM_LAUNCH_FADE_MS;
+}
+
+/* An application that has to draw anew is awaited behind the shell's card, and takes its place. */
 static void wm_test_launch_card(
 	wm_state*state,wm_action_mock*mock,const ipcbus_message*shell,uint32_t client
 ){
@@ -7643,44 +7672,38 @@ static void wm_test_launch_card(
 	const bool mobile=state->mobile_layout,running=state->running;
 	const uint32_t count=wm_test_window_count;
 	const struct wm_window_transition*tr=&state->transition;
-	uint32_t before,most;
+	const size_t minimized=state->minimized_count;
 	uint64_t until;
-	check(wm_launch_card_grown(0)==WM_LAUNCH_CARD_START&&
-		wm_launch_card_grown(WM_LAUNCH_CARD_MS)==WM_LAUNCH_CARD_FULL&&
-		wm_launch_card_grown(UINT64_MAX)==WM_LAUNCH_CARD_FULL,"the card grows from the icon to its full size");
 	state->mobile_layout=state->running=true;
 	wm_test_window_count=2;
 	wm_test_call_birth=saved.birth;
 	wm_test_windows[0].desktop_id=mock->active_desktop?:1U;
-	wm_test_windows[0].flags=WINDOW_STATE_OPAQUE;
-	wm_test_windows[0].activity=WINDOW_ACTIVITY_STOPPED;
-	wm_test_windows[0].frame=5;
-	state->launch_origin=(struct wm_launch_origin){
-		.valid=true,.cold=true,.x=100,.y=200,.width=60,.height=60,.stamp_ms=wm_now_ms()-40U,
-	};
-	check_named(wm_test_shell_call(state,shell,wm_on_activate,client)==0&&tr->active&&tr->waiting_first_frame&&
-		(wm_test_windows[0].flags&WINDOW_STATE_VISIBLE),"an open application that dropped its picture is awaited");
-	most=state->output_width*88U/100U;
-	check_named(tr->start_w>=wm_test_card_width(state,40)&&tr->start_w<most&&tr->start_x>0&&tr->start_x<100,
-		"it waits where the card is, not at its end");
-	before=tr->start_w;
-	state->transition.card.stamp_ms-=60U;
-	state->transition.next_frame_ms=0;
-	mock->count=0;
-	check_named(wm_state_step(state,0)==0&&tr->waiting_first_frame&&tr->start_w>before&&
-		tr->start_w>=wm_test_card_width(state,100)&&tr->last_w==tr->start_w&&
-		wm_mock_action_since(mock,0,WM_TEST_MOVE,client,0),"and goes along with the card");
-	state->transition.card.stamp_ms-=WM_LAUNCH_CARD_MS;
-	state->transition.next_frame_ms=0;
-	check_named(wm_state_step(state,0)==0&&tr->waiting_first_frame&&tr->start_w>before&&
-		tr->start_w<state->output_width,"a card that is there leaves the window some way to go");
+	check_named(wm_test_launch_on_card(state,shell,client,0),
+		"an open application that dropped its picture is awaited");
+	check_named(wm_test_in_place(tr)&&tr->last_opacity==1U,"it waits in its place, unseen while the card grows");
 	wm_test_windows[0].frame=6;
 	state->transition.next_frame_ms=0;
 	state->changes=0;
 	check_named(wm_state_step(state,0)==0&&!tr->waiting_first_frame&&(state->changes&WM_CHANGE_WINDOWS),
-		"its next frame starts it, and the shell hears of it");
+		"the shell hears of its next frame");
+	check_named(wm_test_fades_in_place(state),"it is seen once the card has its place, and fades in over it");
+	/* Slower than the card. */
+	check_named(wm_test_launch_on_card(state,shell,client,WM_LAUNCH_CARD_MS+WM_LAUNCH_FADE_MS),"it is awaited again");
+	state->transition.next_frame_ms=0;
+	check_named(wm_state_step(state,0)==0&&tr->waiting_first_frame&&wm_test_in_place(tr)&&tr->last_opacity==1U,
+		"a card that is there has nothing to show yet");
+	wm_test_windows[0].frame=6;
+	state->transition.next_frame_ms=0;
+	check_named(wm_state_step(state,0)==0&&tr->active&&!tr->waiting_first_frame&&tr->last_opacity<UINT8_MAX,
+		"its next frame starts it");
+	check_named(wm_test_fades_in_place(state),"it fades in over the card, which is never seen beside it");
+	/* Sent away before it was to be seen, it goes from all of it. */
+	check_named(wm_test_launch_on_card(state,shell,client,0),"it is awaited once more");
+	wm_test_windows[0].opacity=tr->last_opacity;
+	check_named(wm_test_shell_call(state,shell,wm_on_minimize,client)==0&&tr->active&&tr->closing&&
+		tr->start_opacity==UINT8_MAX,"put away while it fades in, it is seen to go");
 	for(until=wm_now_ms()+2000U;tr->active&&wm_now_ms()<until;)if(wm_state_step(state,0)<0)break;
-	check_named(!tr->active,"and it arrives");
+	state->minimized_count=minimized;
 	wm_test_call_birth=0;
 	wm_test_windows[0]=saved;
 	wm_test_window_count=count;

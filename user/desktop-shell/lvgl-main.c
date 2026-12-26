@@ -120,6 +120,8 @@
 #define SHELL_LAUNCHER_IMAGE_SIZE shell_prefs_px(22U)
 /* Mobile home screen, at SHELL_PREFS_DPI_DEFAULT: icons over the wallpaper as Android and iOS lay them out. */
 #define SHELL_MOBILE_ICON_SIZE 56U
+/* How far a launch card has grown from its icon when it is first seen, of 1024. */
+#define SHELL_LAUNCH_CARD_START 160
 #define SHELL_MOBILE_ICON_IMAGE_SIZE 34U
 #define SHELL_MOBILE_ICON_RADIUS 15U
 #define SHELL_MOBILE_CELL_WIDTH 76U
@@ -12173,7 +12175,7 @@ static void shell_show_launch_overlay(shell_state*state){
 	ws_h=(int32_t)(state->height>state->status_h+state->nav_h?
 		state->height-state->status_h-state->nav_h:state->height);
 	if(from_icon){
-		shell_anim_launch_expand(state->launch_overlay,WM_LAUNCH_CARD_START);
+		shell_anim_launch_expand(state->launch_overlay,SHELL_LAUNCH_CARD_START);
 	}else{
 		lv_obj_set_size(state->launch_overlay,ws_w,ws_h);
 		lv_obj_set_pos(state->launch_overlay,0,0);
@@ -12205,9 +12207,9 @@ static void shell_show_launch_overlay(shell_state*state){
 		lv_anim_init(&anim);
 		lv_anim_set_var(&anim,state->launch_overlay);
 		lv_anim_set_exec_cb(&anim,shell_anim_launch_expand);
-		lv_anim_set_values(&anim,WM_LAUNCH_CARD_START,WM_LAUNCH_CARD_FULL);
+		lv_anim_set_values(&anim,SHELL_LAUNCH_CARD_START,1024);
+		/* The window comes in when this is over. */
 		lv_anim_set_duration(&anim,WM_LAUNCH_CARD_MS);
-		/* As wm_launch_card_grown() has it: the window comes in where this is. */
 		lv_anim_set_path_cb(&anim, shell_anim_path_quad_out);
 		lv_anim_start(&anim);
 	}else{
@@ -12724,8 +12726,8 @@ static bool shell_refresh_tasks(shell_state*state){
 			if (shell_motion_enabled(state)) {
 				uint64_t now = shell_now_ms();
 
-				state->wm_transition_quiet_until_ms = now + 260U;
-				state->launch_overlay_cleanup_due_ms = now + 420U;
+				state->wm_transition_quiet_until_ms = now + WM_LAUNCH_CARD_MS + WM_LAUNCH_FADE_MS;
+				state->launch_overlay_cleanup_due_ms = state->wm_transition_quiet_until_ms + 100U;
 			}
 			if(!state->launch_measure_logged){
 				uint64_t elapsed=shell_now_ms()-state->launch_started_ms;
@@ -12733,10 +12735,8 @@ static bool shell_refresh_tasks(shell_state*state){
 					state->launch_program,(unsigned long long)elapsed);
 				state->launch_measure_logged=true;
 			}
-			/* Keep the covered overlay parked across the zoom, then clear it while occluded. */
+			/* The window fades in over the card once that has grown; it goes once it is covered. */
 			if(state->launch_overlay&&shell_motion_enabled(state)){
-				shell_cancel_animation(state->launch_overlay);
-				shell_cancel_animation(state->launch_overlay_icon);
 				state->launch_overlay_cleanup_pending=true;
 				state->mobile_app_bars_due_ms = 0;
 			}else{
